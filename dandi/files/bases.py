@@ -645,9 +645,7 @@ class NWBAsset(LocalFileAsset):
             pass
         else:
             # Avoid heavy import by importing within function:
-            from nwbinspector import Importance, inspect_nwbfile, load_config
-
-            # Avoid heavy import by importing within function:
+            from dandi.pynwb_utils import inspect_nwbfile
             from dandi.pynwb_utils import validate as pynwb_validate
 
             errors.extend(pynwb_validate(self.filepath, devel_debug=devel_debug))
@@ -666,12 +664,7 @@ class NWBAsset(LocalFileAsset):
                         validator_version=str(_get_nwb_inspector_version()),
                     )
 
-                    for error in inspect_nwbfile(
-                        nwbfile_path=self.filepath,
-                        skip_validate=True,
-                        config=load_config(filepath_or_keyword="dandi"),
-                        importance_threshold=Importance.BEST_PRACTICE_VIOLATION,
-                    ):
+                    for error in inspect_nwbfile(self.filepath):
                         severity = NWBI_IMPORTANCE_TO_DANDI_SEVERITY[
                             error.importance.name
                         ]

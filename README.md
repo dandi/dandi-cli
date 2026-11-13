@@ -31,7 +31,8 @@ conda) environment via
     pip install dandi
 
 To validate or upload Zarr assets, install the `zarr` extra, which adds
-zarr-python 3 and zarr-metadata:
+zarr-python 3 and zarr-metadata, and, on Python >= 3.12, hdmf-zarr to validate
+and upload NWB files stored as Zarr (`*.nwb.zarr`) as such:
 
     pip install "dandi[zarr]"
 

@@ -124,7 +124,8 @@ test = [
 tools = [
     "boto3",
 ]
-# zarr-python and zarr-metadata are needed only to validate Zarr assets
+# zarr-python and zarr-metadata are needed only to validate Zarr assets, and
+# hdmf-zarr to read NWB files stored as Zarr
 zarr = [
     # Reading strings in Zarr format V3 warns before 3.1.1, and the expected
     # digests in the tests assume 3.1.4, which stopped writing
@@ -136,6 +137,10 @@ zarr = [
     "zarr >= 3.4.1, < 4; python_version >= '3.12'",
     # 0.x APIs are unstable, pin to minor version
     "zarr-metadata ~= 0.6.0",
+    # Reading NWB files stored as Zarr (*.nwb.zarr) needs hdmf-zarr >= 0.14, the
+    # first release reading Zarr v3 (and Zarr v2 with zarr-python 3), which
+    # requires Python 3.12; on Python 3.11 they are validated only as Zarr.
+    "hdmf-zarr >= 0.14.0 ; python_version >= '3.12'",
 ]
 all = [
     "dandi[extensions]",
@@ -236,8 +241,10 @@ module = [
     "fsspec.*",
     "h5py.*",
     "hdmf.*",
+    "hdmf_zarr.*",
     "joblib.*",
     "keyrings.alt.*",
+    "numcodecs.*",
     "nwbinspector.*",
     "pynwb.*",
     "pyout.*",
