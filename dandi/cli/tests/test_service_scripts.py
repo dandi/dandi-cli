@@ -56,7 +56,9 @@ def test_reextract_metadata(
 
 
 @pytest.mark.ai_generated
-def test_reextract_metadata_skips_non_nwb_assets(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_reextract_metadata_skips_non_nwb_assets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     assets = [
         SimpleNamespace(identifier="notes", path="notes.txt"),
         SimpleNamespace(identifier="zarr", path="sample.nwb.zarr"),
