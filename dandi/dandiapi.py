@@ -2124,6 +2124,10 @@ class BaseRemoteAsset(ABC, APIBase):
         try:
             digest = metadata["digest"][digest_type]
         except KeyError:
+            digest = None
+        if digest is None:
+            # The server reports a Zarr's checksum as null until it has
+            # ingested the Zarr
             raise NotFoundError(f"No {digest_type} digest found in metadata")
         assert isinstance(digest, str)
         return digest

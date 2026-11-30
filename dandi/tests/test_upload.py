@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from base64 import b64encode
 from collections import defaultdict
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -24,7 +23,7 @@ import zarr
 from dandi.tests.test_bids_validator_deno.test_validator import mock_bids_validate
 
 from .fixtures import SampleDandiset, bulk_delete_supported, sweep_embargo
-from .test_helpers import assert_dirtrees_eq
+from .test_helpers import assert_dirtrees_eq, make_zarr_pending
 from .. import dandiapi
 from ..consts import (
     DOWNLOAD_SUFFIX,
@@ -1478,20 +1477,7 @@ def test_upload_unchanged_unfinalized_zarr(
     (asset,) = zarr_dandiset.dandiset.get_assets()
     assert isinstance(asset, RemoteZarrAsset)
     checksum = client.get(f"/zarr/{asset.zarr}/")["checksum"]
-    # Requesting an upload URL, as the interrupted upload would have done,
-    # makes the Zarr "Pending".  The URL is for the content already there, so
-    # it cannot change the Zarr (and does not defer its ingestion).
-    entry = next(asset.iterfiles())
-    client.post(
-        f"/zarr/{asset.zarr}/files/",
-        json=[
-            {
-                "path": str(entry),
-                "base64md5": b64encode(bytes.fromhex(entry.digest.value)).decode(),
-            }
-        ],
-    )
-    assert client.get(f"/zarr/{asset.zarr}/")["status"] == "Pending"
+    make_zarr_pending(asset)
 
     events = _spy_zarr_iter_upload(mocker)
     zarr_dandiset.upload(validation="skip")

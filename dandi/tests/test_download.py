@@ -32,8 +32,14 @@ import dandi.download
 
 from .fixtures import SampleDandiset, SampleDandisetFactory
 from .skip import mark
-from .test_helpers import TWO_ARRAY_ZARR_LAYOUT, assert_dirtrees_eq, zarr_format_of
+from .test_helpers import (
+    TWO_ARRAY_ZARR_LAYOUT,
+    assert_dirtrees_eq,
+    make_zarr_pending,
+    zarr_format_of,
+)
 from ..consts import DRAFT, MTIME_TOLERANCE, SyncMode, dandiset_metadata_file
+from ..dandiapi import RemoteZarrAsset
 from ..dandiarchive import DandisetURL, parse_dandi_url
 from ..download import (
     DownloadDirectory,
@@ -616,6 +622,31 @@ def test_download_metadata404(text_dandiset: SampleDandiset, tmp_path: Path) -> 
 
 def test_download_zarr(tmp_path: Path, zarr_dandiset: SampleDandiset) -> None:
     download(zarr_dandiset.dandiset.version_api_url, tmp_path)
+    assert_dirtrees_eq(
+        zarr_dandiset.dspath / "sample.zarr",
+        tmp_path / zarr_dandiset.dandiset_id / "sample.zarr",
+    )
+
+
+@pytest.mark.ai_generated
+def test_download_zarr_not_ingested(
+    caplog: pytest.LogCaptureFixture, tmp_path: Path, zarr_dandiset: SampleDandiset
+) -> None:
+    """
+    A Zarr which the server has not ingested yet, and so has no checksum, is
+    downloaded without verifying its checksum.
+    """
+    (asset,) = zarr_dandiset.dandiset.get_assets()
+    assert isinstance(asset, RemoteZarrAsset)
+    make_zarr_pending(asset)
+    with pytest.raises(NotFoundError):
+        asset.get_digest()
+
+    statuses = _zarr_download_statuses(zarr_dandiset, tmp_path)
+
+    assert any(s.get("checksum") == "-" for s in statuses)
+    assert not any(s.get("status") == "error" for s in statuses)
+    assert "has not computed the Zarr's checksum yet" in caplog.text
     assert_dirtrees_eq(
         zarr_dandiset.dspath / "sample.zarr",
         tmp_path / zarr_dandiset.dandiset_id / "sample.zarr",
