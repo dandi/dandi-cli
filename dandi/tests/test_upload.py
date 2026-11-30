@@ -585,15 +585,9 @@ def _wait_for_zarr_ingestion(
     sample_dandiset: SampleDandiset, path: str = "sample.zarr"
 ) -> None:
     """
-    Wait for the server to ingest the Zarr asset at ``path``.
-
-    Rewriting or deleting entries of a Zarr while the URLs they were uploaded
-    with are still valid makes dandi-archive#3018 defer ingesting it until
-    those URLs expire, and ``dandi upload`` does not wait for that.  In the
-    test archive instance, the URLs expire after 30 seconds, and deferred
-    ingestion is retried every 5 seconds, so this takes well under a minute.
-    The deadline leaves the rest of pytest's timeout for the test itself, so
-    that a Zarr which is never ingested fails with its status.
+    Wait for the server to ingest the Zarr asset at ``path``, which ``dandi
+    upload`` does not do when ingestion is deferred (see the settings in
+    ``dandiarchive-docker/docker-compose.yml``).
     """
     asset = sample_dandiset.dandiset.get_asset_by_path(path)
     assert isinstance(asset, RemoteZarrAsset)
@@ -889,12 +883,8 @@ def test_upload_zarr_lost_entry(
     tmp_path: Path,
 ) -> None:
     """
-    An entry which the client believes it uploaded, but which is missing from
-    the remote Zarr, is detected by the Zarr's checksum and uploaded again.
-
-    Against a server which defers ingesting a Zarr with unused upload URLs
-    (dandi-archive#3018), as it does here for the lost entry's, the checksum
-    is computed from the remote file listing rather than by the server.
+    An entry which the client believes it uploaded, but which is missing
+    remotely, is detected and uploaded again.
     """
     zarr_path = new_dandiset.dspath / "test.zarr"
     zarr.save(zarr_path, np.arange(100), np.arange(100, 0, -1))
@@ -935,10 +925,8 @@ def test_upload_zarr_deferred_ingestion_faked(
     new_dandiset: SampleDandiset,
 ) -> None:
     """
-    When the server defers ingesting a Zarr, the upload does not wait for it,
-    verifies the Zarr against its remote file listing instead, and reports the
-    deferral.  The deferral is faked, so that this also runs against servers
-    without dandi-archive#3018 (cf. `test_upload_zarr_deferred_ingestion`).
+    Under a faked deferral, the upload verifies the Zarr against its remote
+    file listing and reports the deferral.
     """
     zarr.save(new_dandiset.dspath / "test.zarr", np.arange(100), np.arange(100, 0, -1))
     deferred_until = "2026-11-18T13:00:00Z"

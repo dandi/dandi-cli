@@ -1828,7 +1828,9 @@ def test_rmfiles_reingest_deferred(
     )
     asset.rmfiles([entry])
     assert _zarr_polls() == 1
-    assert (
-        f"Server deferred ingestion of Zarr zarr-id until {deferred_until}"
-        in caplog.text
-    )
+    assert [
+        r.levelno
+        for r in caplog.records
+        if r.getMessage()
+        == f"Server deferred ingesting Zarr zarr-id, not before {deferred_until}"
+    ] == [logging.INFO]

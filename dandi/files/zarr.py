@@ -41,8 +41,8 @@ from dandi.dandiapi import (
     RemoteZarrAsset,
     RemoteZarrEntry,
     RESTFullAPIClient,
+    _zarr_ingestion_deferred_until,
     set_asset_schema_key,
-    zarr_ingestion_deferred_until,
 )
 from dandi.exceptions import UploadError
 from dandi.metadata.core import get_default_metadata
@@ -589,11 +589,8 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
             `RemoteAsset`.  If the local Zarr is bit-identical to the remote
             (nothing to upload or delete), the terminal status is instead
             ``"skipped"`` with a ``"message"`` of ``"identical"`` and the same
-            ``"asset"`` key.  If the server deferred ingesting the Zarr (see
-            `RemoteZarrAsset.wait_for_ingestion()`), the upload does not wait
-            for it, the local checksum is verified against one computed from
-            the remote file listing instead of the server's, and the terminal
-            ``"message"`` says until when ingestion is deferred.
+            ``"asset"`` key.  If the server deferred ingestion, the terminal
+            ``"message"`` says so.
         """
         asset_path = metadata.setdefault("path", self.path)
         set_asset_schema_key(metadata)
@@ -676,11 +673,6 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
             Wait for the server to ingest the Zarr, after finalizing it if
             ``finalize`` is true, and verify its checksum against the local
             one.  Returns whether they mismatch.
-
-            If the server defers ingesting the Zarr, it is not waited for, and
-            the local checksum is verified against one computed from the
-            remote file listing instead, which is what the server computes its
-            checksum from.
             """
             nonlocal deferred_until
             lgr.debug("%s: Waiting for server to calculate Zarr checksum", asset_path)
@@ -688,7 +680,7 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
             if finalize:
                 client.post(f"/zarr/{zarr_id}/finalize/")
             r = a.wait_for_ingestion()
-            deferred_until = zarr_ingestion_deferred_until(r)
+            deferred_until = _zarr_ingestion_deferred_until(r)
             if zarr_mode == "patch":
                 lgr.info(
                     "%s: Skipping local checksum verification (patch mode)",
@@ -808,7 +800,7 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
                 if n_add == 0 and n_modify == 0 and n_delete == 0:
                     zarr_info = client.get(f"/zarr/{zarr_id}/")
                     status = zarr_info["status"]
-                    deferred_until = zarr_ingestion_deferred_until(zarr_info)
+                    deferred_until = _zarr_ingestion_deferred_until(zarr_info)
                     if status not in ("Complete", "Pending") and deferred_until is None:
                         # An earlier upload was finalized, but the server has
                         # not ingested the Zarr yet.  This run did not start
@@ -1049,11 +1041,7 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
 
 
 def _remote_zarr_checksum(asset: RemoteZarrAsset) -> str:
-    """
-    Compute the DANDI Zarr checksum of a remote Zarr from the listing of its
-    files, which, unlike the checksum the server reports, does not have to
-    wait for the server to ingest the Zarr
-    """
+    """Compute the DANDI Zarr checksum of a remote Zarr from its file listing."""
     tree = ZarrChecksumTree()
     for entry in asset.iterfiles():
         tree.add_leaf(Path(str(entry)), entry.size, entry.digest.value)

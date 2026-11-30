@@ -138,17 +138,10 @@ def set_asset_schema_key(metadata: dict[str, Any]) -> None:
     metadata["schemaKey"] = "Asset"
 
 
-def zarr_ingestion_deferred_until(zarr_data: dict[str, Any]) -> str | None:
+def _zarr_ingestion_deferred_until(zarr_data: dict[str, Any]) -> str | None:
     """
-    Given a Zarr's data from the server (as returned by ``GET
-    /zarr/{zarr_id}/``), return the time until which the server deferred its
-    ingestion, or `None` if it did not.
-
-    dandi-archive#3018 defers the ingestion of a Zarr while any of its
-    unexpired upload URLs could still change it, leaving it ``"Uploaded"`` with
-    the time of the next attempt in ``"ingestion_deferred_until"``.  The field
-    stays set while that attempt runs (``"Ingesting"``), and is cleared once
-    the Zarr is ingested or modified.
+    Return the time until which the server deferred ingesting the Zarr described
+    by ``zarr_data`` (a ``GET /zarr/{zarr_id}/`` response), or `None`.
     """
     # Servers without dandi-archive#3018 lack the field and never defer
     # ingestion; .get() can be replaced by indexing once all known instances
@@ -156,8 +149,7 @@ def zarr_ingestion_deferred_until(zarr_data: dict[str, Any]) -> str | None:
     if zarr_data["status"] == "Uploaded" and (
         deferred_until := zarr_data.get("ingestion_deferred_until")
     ):
-        assert isinstance(deferred_until, str)
-        return deferred_until
+        return str(deferred_until)
     return None
 
 
@@ -2385,27 +2377,21 @@ class BaseRemoteZarrAsset(BaseRemoteAsset):
         if reingest:
             self.client.post(f"/zarr/{self.zarr}/finalize/")
             r = self.wait_for_ingestion()
-            if deferred_until := zarr_ingestion_deferred_until(r):
+            if deferred_until := _zarr_ingestion_deferred_until(r):
                 lgr.info(
-                    "Server deferred ingestion of Zarr %s until %s",
+                    "Server deferred ingesting Zarr %s, not before %s",
                     self.zarr,
                     deferred_until,
                 )
 
     def wait_for_ingestion(self) -> dict[str, Any]:
         """
-        Wait for the server to finish ingesting the Zarr after it has been
-        finalized, or to defer its ingestion.
+        .. versionadded:: 0.84.0
 
-        Returns the Zarr's data from the server (as returned by
-        ``GET /zarr/{zarr_id}/``) once its ``"status"`` is either
-        ``"Complete"``, in which case its ``"checksum"`` is set, or
-        ``"Uploaded"`` with ``"ingestion_deferred_until"`` set.  In the latter
-        case, the server ingests the Zarr on its own at the given time, so
-        there is no point in waiting for it.
+        Poll the finalized Zarr until the server has ingested it or deferred its
+        ingestion, and return the last ``GET /zarr/{zarr_id}/`` response.
 
-        Raises `ZarrIngestionError` if the Zarr becomes ``"Pending"`` again,
-        i.e., something else modified it in the meantime.
+        Raises `ZarrIngestionError` if the Zarr is modified meanwhile.
         """
         start = last_report = time()
         while True:
@@ -2414,19 +2400,14 @@ class BaseRemoteZarrAsset(BaseRemoteAsset):
             status = r["status"]
             if status == "Complete":
                 if "ingestion_deferred_until" not in r:
-                    # See zarr_ingestion_deferred_until() for when this can be
+                    # See _zarr_ingestion_deferred_until() for when this can be
                     # removed
                     lgr.debug(
                         "Server does not report deferred Zarr ingestion"
                         " (dandi-archive#3018); assuming it never defers it"
                     )
                 return r
-            if deferred_until := zarr_ingestion_deferred_until(r):
-                lgr.debug(
-                    "Server deferred ingestion of Zarr %s until %s",
-                    self.zarr,
-                    deferred_until,
-                )
+            if _zarr_ingestion_deferred_until(r) is not None:
                 return r
             if status == "Pending":
                 raise ZarrIngestionError(

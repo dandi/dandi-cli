@@ -137,6 +137,6 @@ class UploadValidationError(UploadError):
 
 
 class ZarrIngestionError(RuntimeError):
-    """A finalized Zarr did not reach a state in which its ingestion is done or deferred."""
+    """A Zarr was modified while waiting for the server to ingest it."""
 
     pass
