@@ -1420,6 +1420,52 @@ def test_upload_identical_files_in_parallel(new_dandiset: SampleDandiset) -> Non
 
 
 @pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "server_state",
+    [
+        {"status": "Uploaded"},
+        {"status": "Uploaded", "ingestion_deferred_until": None},
+        {"status": "Ingesting", "ingestion_deferred_until": None},
+    ],
+)
+def test_upload_unchanged_zarr_ingestion_pending(
+    caplog: pytest.LogCaptureFixture,
+    mocker: MockerFixture,
+    server_state: dict[str, Any],
+    zarr_dandiset: SampleDandiset,
+) -> None:
+    """
+    A rerun on a matching Zarr which the server has yet to ingest reports it
+    without waiting for its ingestion, which the server may never finish.
+    """
+    (asset,) = zarr_dandiset.dandiset.get_assets()
+    assert isinstance(asset, RemoteZarrAsset)
+    zarr_path = f"/zarr/{asset.zarr}/"
+    original_get = RESTFullAPIClient.get
+
+    def get(self: RESTFullAPIClient, path: str, **kwargs: Any) -> Any:
+        r = original_get(self, path, **kwargs)
+        if path == zarr_path:
+            r = {k: v for k, v in r.items() if k != "ingestion_deferred_until"}
+            r.update(server_state, checksum=None)
+        return r
+
+    mocker.patch.object(RESTFullAPIClient, "get", get)
+    wait = mocker.spy(RemoteZarrAsset, "wait_for_ingestion")
+    events = _spy_zarr_iter_upload(mocker)
+
+    zarr_dandiset.upload(validation="skip")
+
+    assert wait.call_count == 0
+    assert events[-1] == {
+        "status": "skipped",
+        "message": "identical; server ingestion pending",
+        "asset": anys.AnyInstance(RemoteZarrAsset),
+    }
+    assert "server has not finished ingesting it" in caplog.text
+
+
+@pytest.mark.ai_generated
 def test_upload_unchanged_unfinalized_zarr(
     mocker: MockerFixture, zarr_dandiset: SampleDandiset
 ) -> None:

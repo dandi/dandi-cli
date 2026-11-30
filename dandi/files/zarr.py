@@ -668,6 +668,8 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
         unchanged = False
         # Until when the server deferred ingesting the Zarr, if it did
         deferred_until: str | None = None
+        # Whether the server had yet to ingest a Zarr with nothing to upload
+        ingestion_pending = False
 
         def ingest(finalize: bool) -> Generator[dict, None, bool]:
             """
@@ -813,21 +815,30 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
                     zarr_info = client.get(f"/zarr/{zarr_id}/")
                     status = zarr_info["status"]
                     deferred_until = zarr_ingestion_deferred_until(zarr_info)
-                    if status == "Complete" or deferred_until is not None:
+                    if status not in ("Complete", "Pending") and deferred_until is None:
+                        # An earlier upload was finalized, but the server has
+                        # not ingested the Zarr yet.  This run did not start
+                        # that ingestion and cannot restart it, so do not wait
+                        # for it: the task doing it may have been lost.
+                        lgr.warning(
+                            "%s: Remote Zarr matches local, but the server has"
+                            " not finished ingesting it (status: %s)",
+                            asset_path,
+                            status,
+                        )
+                        ingestion_pending = True
+                    if status != "Pending":
                         mismatched = False
                         unchanged = True
                         break
                     # The remote entries match, but an earlier upload ended
-                    # before finalizing the Zarr ("Pending") or before the
-                    # server ingested it ("Uploaded" or "Ingesting")
+                    # before finalizing the Zarr
                     lgr.info(
-                        "%s: Remote Zarr matches local but has not been"
-                        " ingested (status: %s); %s",
+                        "%s: Remote Zarr matches local but was not finalized;"
+                        " finalizing",
                         asset_path,
-                        status,
-                        "finalizing" if status == "Pending" else "waiting for it",
                     )
-                    mismatched = yield from ingest(finalize=status == "Pending")
+                    mismatched = yield from ingest(finalize=True)
                     first_run = False
                     continue
                 bytes_add = sum(e.size for e in to_upload.fresh_entries)
@@ -1015,11 +1026,12 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
             unchanged,
             first_run,
         )
-        deferral = (
-            f"server ingestion deferred until {deferred_until}"
-            if deferred_until is not None
-            else None
-        )
+        if deferred_until is not None:
+            deferral: str | None = f"server ingestion deferred until {deferred_until}"
+        elif ingestion_pending:
+            deferral = "server ingestion pending"
+        else:
+            deferral = None
         if unchanged:
             lgr.info("%s: Zarr already matches remote; nothing to upload", asset_path)
             message = "identical" if deferral is None else f"identical; {deferral}"

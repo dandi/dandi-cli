@@ -120,6 +120,9 @@ __all__ = [
 
 lgr = get_logger()
 
+#: Seconds between log messages while waiting for the server to ingest a Zarr
+ZARR_INGESTION_PROGRESS_INTERVAL = 300
+
 
 def set_asset_schema_key(metadata: dict[str, Any]) -> None:
     """
@@ -2400,6 +2403,7 @@ class BaseRemoteZarrAsset(BaseRemoteAsset):
         Raises `ZarrIngestionError` if the Zarr becomes ``"Pending"`` again,
         i.e., something else modified it in the meantime.
         """
+        start = last_report = time()
         while True:
             sleep(2)
             r: dict[str, Any] = self.client.get(f"/zarr/{self.zarr}/")
@@ -2424,6 +2428,15 @@ class BaseRemoteZarrAsset(BaseRemoteAsset):
                 raise ZarrIngestionError(
                     f"Zarr {self.zarr} was modified while waiting for the"
                     " server to ingest it"
+                )
+            if (now := time()) >= last_report + ZARR_INGESTION_PROGRESS_INTERVAL:
+                last_report = now
+                lgr.info(
+                    "Still waiting for the server to ingest Zarr %s (status: %s)"
+                    " after %d minutes",
+                    self.zarr,
+                    status,
+                    (now - start) // 60,
                 )
 
 

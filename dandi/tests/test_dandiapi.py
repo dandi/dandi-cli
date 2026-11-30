@@ -1734,6 +1734,9 @@ def test_wait_for_ingestion_complete(
     caplog: pytest.LogCaptureFixture, mocker: MockerFixture
 ) -> None:
     mocker.patch.object(dandiapi, "sleep")
+    # The second poll comes after a whole progress interval, which is logged
+    interval = dandiapi.ZARR_INGESTION_PROGRESS_INTERVAL
+    mocker.patch.object(dandiapi, "time", side_effect=[0, 1, interval + 1])
     _mock_zarr_states(
         {"status": "Uploaded", "ingestion_deferred_until": None},
         {"status": "Ingesting", "ingestion_deferred_until": None},
@@ -1747,6 +1750,7 @@ def test_wait_for_ingestion_complete(
     assert r["status"] == "Complete"
     assert _zarr_polls() == 3
     assert "Server does not report deferred Zarr ingestion" not in caplog.text
+    assert caplog.text.count("Still waiting for the server to ingest Zarr") == 1
 
 
 @pytest.mark.ai_generated
