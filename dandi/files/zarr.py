@@ -688,13 +688,7 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
             if finalize:
                 client.post(f"/zarr/{zarr_id}/finalize/")
             r = a.wait_for_ingestion()
-            if deferred_until := zarr_ingestion_deferred_until(r):
-                lgr.info(
-                    "%s: Server deferred ingestion until %s because some of the"
-                    " Zarr's upload URLs could still change it",
-                    asset_path,
-                    deferred_until,
-                )
+            deferred_until = zarr_ingestion_deferred_until(r)
             if zarr_mode == "patch":
                 lgr.info(
                     "%s: Skipping local checksum verification (patch mode)",
@@ -1027,7 +1021,17 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
             first_run,
         )
         if deferred_until is not None:
-            deferral: str | None = f"server ingestion deferred until {deferred_until}"
+            # The time is when the server retries at the earliest, and varies
+            # between runs, so it is logged rather than put in the status
+            # message, which the end-of-run summary aggregates
+            lgr.info(
+                "%s: Server deferred ingesting the Zarr, not before %s, as some"
+                " of its upload URLs could still change it; no action is"
+                " needed, the server ingests it on its own",
+                asset_path,
+                deferred_until,
+            )
+            deferral: str | None = "server ingestion deferred"
         elif ingestion_pending:
             deferral = "server ingestion pending"
         else:

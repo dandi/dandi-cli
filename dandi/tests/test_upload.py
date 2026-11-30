@@ -930,7 +930,9 @@ def test_upload_zarr_lost_entry(
 
 @pytest.mark.ai_generated
 def test_upload_zarr_deferred_ingestion_faked(
-    mocker: MockerFixture, new_dandiset: SampleDandiset
+    caplog: pytest.LogCaptureFixture,
+    mocker: MockerFixture,
+    new_dandiset: SampleDandiset,
 ) -> None:
     """
     When the server defers ingesting a Zarr, the upload does not wait for it,
@@ -960,9 +962,10 @@ def test_upload_zarr_deferred_ingestion_faked(
     assert not any(e["status"] == "Checksum mismatch" for e in events)
     assert events[-1] == {
         "status": "done",
-        "message": f"server ingestion deferred until {deferred_until}",
+        "message": "server ingestion deferred",
         "asset": anys.AnyInstance(RemoteZarrAsset),
     }
+    assert f"not before {deferred_until}" in caplog.text
 
 
 @pytest.mark.ai_generated
@@ -1490,12 +1493,14 @@ def test_upload_unchanged_unfinalized_zarr(
 
 @pytest.mark.ai_generated
 def test_upload_zarr_deferred_ingestion(
-    mocker: MockerFixture, zarr_dandiset: SampleDandiset
+    caplog: pytest.LogCaptureFixture,
+    mocker: MockerFixture,
+    zarr_dandiset: SampleDandiset,
 ) -> None:
     """
     Modifying an entry while the URL it was uploaded with is still valid makes
     dandi-archive#3018 defer ingesting the Zarr.  The upload does not wait for
-    it, but says until when it is deferred, as does a rerun.
+    it, but reports the deferral, as does a rerun.
     """
     client = zarr_dandiset.client
     (asset,) = zarr_dandiset.dandiset.get_assets()
@@ -1520,15 +1525,16 @@ def test_upload_zarr_deferred_ingestion(
     assert zarr_info["status"] == "Uploaded"
     assert events[-1] == {
         "status": "done",
-        "message": f"server ingestion deferred until {deferred_until}",
+        "message": "server ingestion deferred",
         "asset": anys.AnyInstance(RemoteZarrAsset),
     }
     assert not any(e["status"] == "Checksum mismatch" for e in events)
+    assert f"not before {deferred_until}" in caplog.text
 
     events.clear()
     zarr_dandiset.upload(validation="skip")
     assert events[-1] == {
         "status": "skipped",
-        "message": f"identical; server ingestion deferred until {deferred_until}",
+        "message": "identical; server ingestion deferred",
         "asset": anys.AnyInstance(RemoteZarrAsset),
     }
