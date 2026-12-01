@@ -1,3 +1,21 @@
+# 0.84.0 (Tue Dec 01 2026)
+
+#### 🚀 Enhancement
+
+- Validate Zarr v3 with zarr-python and make zarr an optional extra [#1971](https://github.com/dandi/dandi-cli/pull/1971) ([@h-mayorquin](https://github.com/h-mayorquin))
+
+#### 🐛 Bug Fix
+
+- Use remfile's public size/max_threads arguments [#2002](https://github.com/dandi/dandi-cli/pull/2002) ([@claude](https://github.com/claude) [@CodyCBakerPhD](https://github.com/CodyCBakerPhD))
+
+#### Authors: 3
+
+- Claude ([@claude](https://github.com/claude))
+- Cody Baker ([@CodyCBakerPhD](https://github.com/CodyCBakerPhD))
+- Heberto Mayorquin ([@h-mayorquin](https://github.com/h-mayorquin))
+
+---
+
 # 0.83.0 (Mon Nov 23 2026)
 
 #### 🚀 Enhancement
