@@ -7,10 +7,15 @@
 # Usage: merge-refs.sh OWNER/REPO REF...
 #
 # A REF is a pull request number (optionally prefixed with "#") or the name of
-# a branch in OWNER/REPO (anything all digits is taken for a pull request).  The refs are merged in the order given.  A pull
-# request already merged into the repository's default branch is skipped with
-# a warning (its squashed commit would likely conflict with its own head); a
-# pull request closed without merging and a merge conflict are errors.
+# a branch in OWNER/REPO (anything all digits is taken for a pull request).
+# The refs are merged in the order given.  A pull request already merged into
+# the repository's default branch gets a warning and, before anything else is
+# merged, its head recorded as merged without taking anything from it (`git
+# merge -s ours`): otherwise what is based on a squash-merged pull request (one
+# stacked upon it, or one combining it with others) would conflict with the
+# squashed commit.  A pull request closed without merging, a merge conflict,
+# and nothing being left to merge (all the pull requests are merged: time to
+# remove them from the development setup) are errors.
 #
 # Needs `gh` (and GH_TOKEN, in GitHub Actions) to look up pull requests.
 
@@ -30,24 +35,37 @@ merge() {
         merge --no-ff --no-edit "$@"
 }
 
+# Pull requests merged already, before merging anything else
+recorded=" "
+for ref in "$@"; do
+    ref=${ref#\#}
+    [[ $ref =~ ^[0-9]+$ ]] || continue
+    name="$repo#$ref"
+    IFS=$'\t' read -r state was_merged base default_branch merge_commit < <(
+        gh api "repos/$repo/pulls/$ref" \
+            --jq '[.state, .merged, .base.ref, .base.repo.default_branch, .merge_commit_sha] | @tsv'
+    )
+    if [ "$state" != open ] && [ "$was_merged" != true ]; then
+        echo "::error::$name was closed without merging:" \
+            "drop it from the development setup"
+        exit 1
+    elif [ "$was_merged" = true ] && [ "$base" = "$default_branch" ] &&
+        git merge-base --is-ancestor "$merge_commit" HEAD 2>/dev/null; then
+        # (if HEAD lacks the commit it was merged as, merge it like an open one)
+        echo "::warning::$name is merged into $default_branch already:" \
+            "drop it from the development setup"
+        git fetch --quiet "$url" "refs/pull/$ref/head"
+        merge -s ours -m "Record $name as merged already" FETCH_HEAD >/dev/null
+        recorded+="$ref "
+    fi
+done
+
 merged=()
 for ref in "$@"; do
     ref=${ref#\#}
     if [[ $ref =~ ^[0-9]+$ ]]; then
+        [[ $recorded != *" $ref "* ]] || continue
         name="$repo#$ref"
-        IFS=$'\t' read -r state was_merged base default_branch < <(
-            gh api "repos/$repo/pulls/$ref" \
-                --jq '[.state, .merged, .base.ref, .base.repo.default_branch] | @tsv'
-        )
-        if [ "$was_merged" = true ] && [ "$base" = "$default_branch" ]; then
-            echo "::warning::$name is merged into $default_branch already:" \
-                "drop it from the development setup"
-            continue
-        elif [ "$state" != open ] && [ "$was_merged" != true ]; then
-            echo "::error::$name was closed without merging:" \
-                "drop it from the development setup"
-            exit 1
-        fi
         spec="refs/pull/$ref/head"
     else
         name="$repo@$ref"
@@ -69,4 +87,9 @@ for ref in "$@"; do
     merged+=("$name")
 done
 
-echo "$repo: testing $(git rev-parse HEAD)${merged[*]:+ with ${merged[*]} merged}"
+if [ ${#merged[@]} -eq 0 ]; then
+    echo "::error::$repo: all of $* are merged already: remove them from the" \
+        "development setup (or the setup, if it has nothing else left to test)"
+    exit 1
+fi
+echo "$repo: testing $(git rev-parse HEAD) with ${merged[*]} merged"

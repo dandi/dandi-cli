@@ -75,10 +75,12 @@ jobs:
             # Zarr upload URLs, defer ingestion) and dandi-archive#3006 (based
             # on it; published Zarrs are immutable), with their client sides
             # dandi-cli#1997 and dandi-cli#1988, which conflict with one
-            # another and so are taken as combined in dandi-cli#2004
+            # another and so are taken as combined in dandi-cli#2004 (they
+            # are listed too, for their later commits and for merge-refs.sh
+            # to cope with one of them getting squash-merged)
             dev_setup: zarr-publishing
             dandi_archive: '3018 3006'
-            dandi_cli: '2004'
+            dandi_cli: '2004 1997 1988'
           - os: ubuntu-latest
             python: 3.14
             mode: obolibrary-only

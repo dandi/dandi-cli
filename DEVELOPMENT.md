@@ -446,23 +446,28 @@ example:
   mode: dandi-api
   dev_setup: zarr-publishing
   dandi_archive: '3018 3006'
-  dandi_cli: '2004'
+  dandi_cli: '2004 1997 1988'
 ```
 
 Such a run happens whenever the tests run (pull requests, pushes to `master`,
-nightly), so
-that each of the listed dandi-cli pull requests gets tested in combination
-with the others (merging a pull request into itself changes nothing), and so
-does any unrelated change.  Things to know:
+nightly), so that each of the listed dandi-cli pull requests gets tested in
+combination with the others (merging a pull request into itself changes
+nothing), and so does any unrelated change.  Things to know:
 
 - Pull requests that do not merge cleanly with one another fail the run with
   an error naming the conflicting files.  Resolve that in the pull requests,
   e.g. by stacking one upon the other, like the dandi-archive ones above, or
-  list a (draft) pull request that merges them, like the dandi-cli one above.
-- A pull request merged into the default branch meanwhile is skipped with a
-  warning, one closed without merging is an error: update the setup.  Remove
-  the setup once all its pull requests are merged and Docker Hub has the
-  image of that dandi-archive, as the regular runs cover it from then on.
+  list a (draft) pull request that merges them, like the dandi-cli one above
+  -- first, followed by the pull requests it combines.  Merge those into it
+  again when they move on in a way that conflicts with it.
+- A pull request merged into the default branch meanwhile gets a warning, and
+  what is based on it (stacked upon it, or combining it) still merges, even if
+  it was squashed.  One closed without merging is an error, and so is a list
+  with nothing but merged pull requests: update the setup (`dandi_archive:
+  master` until Docker Hub has the image of that dandi-archive, some 10
+  minutes after the merge), and remove it once all its pull requests are
+  merged, as the regular runs cover it from then on.  A pull request can make
+  that change to the setup itself, for it to take effect as it is merged.
 - A setup that breaks -- its pull requests move on -- fails that job for every
   pull request and for `master`, whatever they change.
 - A setup's job runs code of the listed pull requests, so list only ones you
