@@ -7,7 +7,7 @@
 # Usage: merge-refs.sh OWNER/REPO REF...
 #
 # A REF is a pull request number (optionally prefixed with "#") or the name of
-# a branch in OWNER/REPO.  The refs are merged in the order given.  A pull
+# a branch in OWNER/REPO (anything all digits is taken for a pull request).  The refs are merged in the order given.  A pull
 # request already merged into the repository's default branch is skipped with
 # a warning (its squashed commit would likely conflict with its own head); a
 # pull request closed without merging and a merge conflict are errors.
@@ -27,7 +27,7 @@ url=https://github.com/$repo
 
 merge() {
     git -c user.name="dandi-cli CI" -c user.email="ci@dandi-cli.invalid" \
-        merge --no-edit "$@"
+        merge --no-ff --no-edit "$@"
 }
 
 merged=()
@@ -69,4 +69,4 @@ for ref in "$@"; do
     merged+=("$name")
 done
 
-echo "$repo: testing $(git rev-parse HEAD) (${merged[*]:+with ${merged[*]} merged})"
+echo "$repo: testing $(git rev-parse HEAD)${merged[*]:+ with ${merged[*]} merged}"

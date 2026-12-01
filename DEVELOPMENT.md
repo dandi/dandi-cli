@@ -449,7 +449,8 @@ example:
   dandi_cli: '1997 1988'
 ```
 
-Such a run happens for every pull request, push to `master` and nightly, so
+Such a run happens whenever the tests run (pull requests, pushes to `master`,
+nightly), so
 that each of the listed dandi-cli pull requests gets tested in combination
 with the others (merging a pull request into itself changes nothing), and so
 does any unrelated change.  Things to know:
@@ -459,8 +460,10 @@ does any unrelated change.  Things to know:
   e.g. by stacking one upon the other, like the dandi-archive ones above.
 - A pull request merged into the default branch meanwhile is skipped with a
   warning, one closed without merging is an error: update the setup.  Remove
-  the setup once its dandi-archive side is merged, as the regular runs cover
-  it from then on.
+  the setup once all its pull requests are merged and Docker Hub has the
+  image of that dandi-archive, as the regular runs cover it from then on.
+- A setup that breaks -- its pull requests move on -- fails that job for every
+  pull request and for `master`, whatever they change.
 - A setup's job runs code of the listed pull requests, so list only ones you
   would run CI for.  Its coverage is not uploaded to Codecov.
 - To reproduce a setup locally, run `merge-refs.sh` in clones of both

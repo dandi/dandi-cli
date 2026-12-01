@@ -9,6 +9,10 @@ on:
   schedule:
     - cron: '0 6 * * *'
 
+# Development setups run code of pull requests not merged yet
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref_name }}
   cancel-in-progress: true
@@ -99,14 +103,16 @@ jobs:
         # Fetch all commits so that versioneer will return something compatible
         # with semantic-version
         fetch-depth: 0
+        persist-credentials: false
 
     - name: Merge the dandi-cli refs of the development setup
       if: matrix.dandi_cli
       env:
         GH_TOKEN: ${{ github.token }}
         REFS: ${{ matrix.dandi_cli }}
-      # $REFS is a space-separated list
-      run: .github/scripts/merge-refs.sh dandi/dandi-cli $REFS
+      run: |
+        read -ra refs <<<"$REFS"
+        .github/scripts/merge-refs.sh dandi/dandi-cli "${refs[@]}"
 
     - name: Set up Python ${{ matrix.python }}
       uses: actions/setup-python@v7
@@ -195,15 +201,16 @@ jobs:
         done
 
     - name: Build the dandi-archive image of the development setup
-      if: matrix.dandi_archive
+      if: matrix.mode == 'dandi-api' && matrix.dandi_archive
       env:
         GH_TOKEN: ${{ github.token }}
         REFS: ${{ matrix.dandi_archive }}
       run: |
+        read -ra refs <<<"$REFS"
         git clone https://github.com/dandi/dandi-archive "$RUNNER_TEMP/dandi-archive"
         cd "$RUNNER_TEMP/dandi-archive"
         "$GITHUB_WORKSPACE/.github/scripts/merge-refs.sh" \
-            dandi/dandi-archive $REFS
+            dandi/dandi-archive "${refs[@]}"
         docker build \
             -t dandiarchive/dandiarchive-api \
             -f dev/django-public.Dockerfile \
