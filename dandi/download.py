@@ -31,21 +31,29 @@ from types import TracebackType
 from typing import IO, Any, Literal
 
 from dandischema.digests.dandietag import ETagHashlike
-from dandischema.models import DigestType
+from dandischema.models import AccessType, DigestType
 from fasteners import InterProcessLock
 import humanize
 from interleave import FINISH_CURRENT, lazy_interleave
 import requests
+from yarl import URL
 
 from . import get_logger
 from .consts import (
     DOWNLOAD_SUFFIX,
+    MAX_CHUNK_SIZE,
     MTIME_TOLERANCE,
     RETRY_STATUSES,
     SyncMode,
     dandiset_metadata_file,
 )
-from .dandiapi import AssetType, BaseRemoteZarrAsset, RemoteDandiset
+from .dandiapi import (
+    AssetType,
+    BaseRemoteZarrAsset,
+    RemoteDandiset,
+    RemoteZarrEntry,
+    _get_download_response,
+)
 from .dandiarchive import (
     AssetItemURL,
     DandisetURL,
@@ -416,6 +424,9 @@ class Downloader:
                     assert isinstance(
                         asset, BaseRemoteZarrAsset
                     ), f"Asset {asset.path} is neither blob nor Zarr"
+                    public_url = _get_public_zarr_url(metadata, asset.zarr)
+                    if public_url is None:
+                        lgr.debug("Using the archive for Zarr %s downloads", asset.zarr)
                     _download_generator = _download_zarr(
                         asset,
                         download_path,
@@ -425,6 +436,7 @@ class Downloader:
                         lock=lock,
                         zarr_entry_filter=self.zarr_entry_filter,
                         required_filters=self.url_zarr_filters,
+                        public_url=public_url,
                     )
 
                 def _progress_filter(gen):
@@ -1060,6 +1072,64 @@ class DownloadDirectory:
         self.fp.write(blob)
 
 
+def _get_public_zarr_url(metadata: dict[str, Any], zarr_id: str) -> URL | None:
+    access = metadata.get("access")
+    content_urls = metadata.get("contentUrl")
+    if (
+        not isinstance(access, list)
+        or len(access) != 1
+        or not isinstance(access[0], dict)
+        or access[0].get("status") != AccessType.OpenAccess.value
+        or not isinstance(content_urls, list)
+    ):
+        return None
+
+    # The archive advertises an unsigned storage root alongside the asset's
+    # download endpoint. Older servers and forks may lack this URL (#1777).
+    for candidate in content_urls:
+        if not isinstance(candidate, str):
+            continue
+        try:
+            url = URL(candidate)
+        except ValueError:
+            continue
+        if (
+            url.scheme in ("http", "https")
+            and url.raw_host
+            and url.user is None
+            and url.password is None
+            and not url.query_string
+            and not url.fragment
+            and url.path.rstrip("/").endswith(f"/{zarr_id}")
+        ):
+            return url
+    return None
+
+
+def _download_zarr_entry(
+    entry: RemoteZarrEntry,
+    storage_session: requests.Session,
+    public_url: URL,
+    start_at: int = 0,
+) -> Iterator[bytes]:
+    url = public_url.joinpath(*entry.parts)
+    try:
+        response = _get_download_response(storage_session, str(url), start_at)
+    except requests.HTTPError as exc:
+        if exc.response is None:
+            raise
+        exc.response.close()
+        if exc.response.status_code not in (401, 403, 404):
+            raise
+        lgr.debug("Falling back to the archive for Zarr %s entry %s", entry.zarr_id, entry)
+        yield from entry.get_download_file_iter()(start_at)
+    else:
+        with response:
+            for chunk in response.iter_content(chunk_size=MAX_CHUNK_SIZE):
+                if chunk:
+                    yield chunk
+
+
 def _download_zarr(
     asset: BaseRemoteZarrAsset,
     download_path: Path,
@@ -1069,6 +1139,7 @@ def _download_zarr(
     jobs: int | None = None,
     zarr_entry_filter: Callable[[str], bool] | None = None,
     required_filters: Sequence[ZarrFilter] = (),
+    public_url: URL | None = None,
 ) -> Iterator[dict]:
     # Avoid heavy import by importing within function:
     from .support.digests import get_zarr_checksum
@@ -1097,7 +1168,9 @@ def _download_zarr(
         if algoname == "md5":
             digests[path] = d
 
-    def downloads_gen():
+    def downloads_gen(
+        storage_session: requests.Session,
+    ) -> Iterator[Iterator[tuple[str, dict]]]:
         nonlocal matched_required
         for entry in asset.iterfiles():
             entry_path = str(entry)
@@ -1108,10 +1181,15 @@ def _download_zarr(
             entries.append(entry)
             etag = entry.digest
             assert etag.algorithm is DigestType.md5
+            downloader = (
+                partial(_download_zarr_entry, entry, storage_session, public_url)
+                if public_url is not None
+                else entry.get_download_file_iter()
+            )
             yield pairing(
                 entry_path,
                 _download_file(
-                    entry.get_download_file_iter(),
+                    downloader,
                     download_path / entry_path,
                     toplevel_path=toplevel_path,
                     size=entry.size,
@@ -1125,11 +1203,16 @@ def _download_zarr(
         pc.file_qty = len(entries)
 
     final_out: dict | None = None
-    with lazy_interleave(
-        downloads_gen(),
-        onerror=FINISH_CURRENT,
-        max_workers=jobs or 4,
-    ) as it:
+    # Keep storage requests on a separate session so the archive token stays
+    # with the archive, even for authenticated downloads of public assets.
+    with (
+        requests.Session() as storage_session,
+        lazy_interleave(
+            downloads_gen(storage_session),
+            onerror=FINISH_CURRENT,
+            max_workers=jobs or 4,
+        ) as it,
+    ):
         for path, status in it:
             for out in pc.feed(path, status):
                 if out.get("status") == "done":
