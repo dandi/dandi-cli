@@ -9,6 +9,10 @@ on:
   schedule:
     - cron: '0 6 * * *'
 
+# Development setups run code of pull requests not merged yet
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref_name }}
   cancel-in-progress: true
@@ -56,6 +60,25 @@ jobs:
             instance_name: EMBER-DANDI
             instance_identifier: 'RRID:SCR_026700'
             doi_prefix: '10.82754'
+          # Development setups: the dandi-api tests against unreleased work
+          # in progress, possibly spanning several pull requests, in addition
+          # to those above against dandi-archive's master from Docker Hub.
+          # `dandi_archive` and `dandi_cli` list pull request numbers and/or
+          # branch names, which .github/scripts/merge-refs.sh merges, in
+          # order, into dandi-archive's master (to build the image of the
+          # archive from) and into the dandi-cli being tested.  See
+          # "Development setups" in DEVELOPMENT.md.
+          - os: ubuntu-latest
+            python: '3.11'
+            mode: dandi-api
+            # Publishing of Dandisets with Zarrs: dandi-archive#3018 (track
+            # Zarr upload URLs, defer ingestion) and dandi-archive#3006 (based
+            # on it; published Zarrs are immutable), with their client sides
+            # dandi-cli#1997 and dandi-cli#1988, which conflict with one
+            # another and so are taken as combined in dandi-cli#2004
+            dev_setup: zarr-publishing
+            dandi_archive: '3018 3006'
+            dandi_cli: '2004'
           - os: ubuntu-latest
             python: 3.14
             mode: obolibrary-only
@@ -81,6 +104,16 @@ jobs:
         # Fetch all commits so that versioneer will return something compatible
         # with semantic-version
         fetch-depth: 0
+        persist-credentials: false
+
+    - name: Merge the dandi-cli refs of the development setup
+      if: matrix.dandi_cli
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REFS: ${{ matrix.dandi_cli }}
+      run: |
+        read -ra refs <<<"$REFS"
+        .github/scripts/merge-refs.sh dandi/dandi-cli "${refs[@]}"
 
     - name: Set up Python ${{ matrix.python }}
       uses: actions/setup-python@v7
@@ -168,6 +201,24 @@ jobs:
         do python "$f"
         done
 
+    - name: Build the dandi-archive image of the development setup
+      if: matrix.mode == 'dandi-api' && matrix.dandi_archive
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REFS: ${{ matrix.dandi_archive }}
+      run: |
+        read -ra refs <<<"$REFS"
+        git clone https://github.com/dandi/dandi-archive "$RUNNER_TEMP/dandi-archive"
+        cd "$RUNNER_TEMP/dandi-archive"
+        "$GITHUB_WORKSPACE/.github/scripts/merge-refs.sh" \
+            dandi/dandi-archive "${refs[@]}"
+        docker build \
+            -t dandiarchive/dandiarchive-api \
+            -f dev/django-public.Dockerfile \
+            .
+        # Have the tests use this image instead of pulling the one from Docker Hub
+        echo DANDI_TESTS_PULL_DOCKER_COMPOSE=0 >> "$GITHUB_ENV"
+
     - name: Run DANDI API tests only
       if: matrix.mode == 'dandi-api'
       run: |
@@ -200,6 +251,8 @@ jobs:
           down -v
 
     - name: Upload coverage to Codecov
+      # A development setup tests code that is not (all) in the commit
+      if: ${{ !matrix.dev_setup }}
       uses: codecov/codecov-action@v7
       with:
         token: ${{ secrets.CODECOV_TOKEN }}
