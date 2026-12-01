@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections import Counter, deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import ExitStack
 from dataclasses import InitVar, dataclass, field
 from datetime import datetime, timezone
 from enum import Enum, StrEnum
@@ -1169,7 +1170,7 @@ def _download_zarr(
             digests[path] = d
 
     def downloads_gen(
-        storage_session: requests.Session,
+        storage_session: requests.Session | None,
     ) -> Iterator[Iterator[tuple[str, dict]]]:
         nonlocal matched_required
         for entry in asset.iterfiles():
@@ -1181,11 +1182,13 @@ def _download_zarr(
             entries.append(entry)
             etag = entry.digest
             assert etag.algorithm is DigestType.md5
-            downloader = (
-                partial(_download_zarr_entry, entry, storage_session, public_url)
-                if public_url is not None
-                else entry.get_download_file_iter()
-            )
+            if public_url is None:
+                downloader = entry.get_download_file_iter()
+            else:
+                assert storage_session is not None
+                downloader = partial(
+                    _download_zarr_entry, entry, storage_session, public_url
+                )
             yield pairing(
                 entry_path,
                 _download_file(
@@ -1203,16 +1206,24 @@ def _download_zarr(
         pc.file_qty = len(entries)
 
     final_out: dict | None = None
+    max_workers = jobs or 4
     # Keep storage requests on a separate session so the archive token stays
     # with the archive, even for authenticated downloads of public assets.
-    with (
-        requests.Session() as storage_session,
-        lazy_interleave(
-            downloads_gen(storage_session),
-            onerror=FINISH_CURRENT,
-            max_workers=jobs or 4,
-        ) as it,
-    ):
+    with ExitStack() as stack:
+        storage_session = None
+        if public_url is not None:
+            storage_session = stack.enter_context(requests.Session())
+            for prefix in ("http://", "https://"):
+                storage_session.mount(
+                    prefix, requests.adapters.HTTPAdapter(pool_maxsize=max_workers)
+                )
+        it = stack.enter_context(
+            lazy_interleave(
+                downloads_gen(storage_session),
+                onerror=FINISH_CURRENT,
+                max_workers=max_workers,
+            )
+        )
         for path, status in it:
             for out in pc.feed(path, status):
                 if out.get("status") == "done":

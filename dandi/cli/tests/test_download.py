@@ -1,4 +1,5 @@
 from hashlib import md5
+import json
 import os
 from pathlib import Path
 from urllib.parse import quote
@@ -11,7 +12,12 @@ import responses
 from zarr_checksum.tree import ZarrChecksumTree
 
 from ..cmd_download import download
-from ...consts import DandiInstance, dandiset_metadata_file, known_instances
+from ...consts import (
+    DOWNLOAD_SUFFIX,
+    DandiInstance,
+    dandiset_metadata_file,
+    known_instances,
+)
 from ...download import DownloadExisting, DownloadFormat, PathType
 
 DEFAULT_DOWNLOAD_KWARGS = {
@@ -145,13 +151,17 @@ def test_download_url_instance_conflict(mocker):
 
 @pytest.mark.ai_generated
 @pytest.mark.parametrize(
-    "access,storage_status,selected",
+    "access,storage_status,selected,start_at",
     [
-        pytest.param("dandi:OpenAccess", 200, False, id="public"),
-        pytest.param("dandi:OpenAccess", 200, True, id="public-single-key"),
-        pytest.param("dandi:EmbargoedAccess", None, False, id="embargoed"),
-        pytest.param("dandi:OpenAccess", None, False, id="no-storage-url"),
-        pytest.param("dandi:OpenAccess", 403, False, id="storage-denied"),
+        pytest.param("dandi:OpenAccess", 200, False, 0, id="public"),
+        pytest.param("dandi:OpenAccess", 200, True, 0, id="public-single-key"),
+        pytest.param("dandi:EmbargoedAccess", None, False, 0, id="embargoed"),
+        pytest.param("dandi:OpenAccess", None, False, 0, id="no-storage-url"),
+        pytest.param("dandi:OpenAccess", 403, False, 0, id="storage-denied"),
+        pytest.param("dandi:OpenAccess", 404, False, 0, id="storage-missing"),
+        pytest.param("dandi:OpenAccess", 500, True, 0, id="storage-retry"),
+        pytest.param("dandi:OpenAccess", 206, True, 2, id="storage-resume"),
+        pytest.param("dandi:OpenAccess", 401, True, 2, id="fallback-resume"),
     ],
 )
 @responses.activate(assert_all_requests_are_fired=False)
@@ -162,6 +172,7 @@ def test_download_zarr_storage(
     access: str,
     storage_status: int | None,
     selected: bool,
+    start_at: int,
 ) -> None:
     api = "https://archive.example/api"
     instance = DandiInstance(name="synthetic", gui=None, api=api)
@@ -180,6 +191,16 @@ def test_download_zarr_storage(
     expected_files = (
         {selected_key: chunk_files[selected_key]} if selected else chunk_files
     )
+    zarr_path = tmp_path / "sample.zarr"
+    if start_at:
+        partial_path = zarr_path / (selected_key + DOWNLOAD_SUFFIX)
+        partial_path.mkdir(parents=True)
+        content = chunk_files[selected_key]
+        (partial_path / "file").write_bytes(content[:start_at])
+        (partial_path / "checksum").write_text(
+            json.dumps({"md5": md5(content).hexdigest()})
+        )
+
     checksum = ZarrChecksumTree()
     entries = []
     timestamp = "2026-01-01T00:00:00Z"
@@ -221,19 +242,33 @@ def test_download_zarr_storage(
 
     direct_requests = {}
     archive_requests = {}
+    retry_requests = {}
     for key, content in chunk_files.items():
+        offset = start_at if key == selected_key else 0
+        range_header = {"Range": f"bytes={offset}-"} if offset else {}
+        body = content[offset:]
+        success_status = 206 if offset else 200
         if storage_status is not None:
+            entry_url = storage + quote(key)
+            if storage_status == 500:
+                retry_requests[key] = responses.get(
+                    entry_url, status=500, headers={"Retry-After": "0"}
+                )
             direct_requests[key] = responses.get(
-                storage + quote(key), status=storage_status, body=content
+                entry_url,
+                status=success_status if storage_status == 500 else storage_status,
+                body=body,
+                match=[responses.matchers.header_matcher(range_header)],
             )
         archive_requests[key] = responses.get(
             files_url + "/",
-            body=content,
+            status=success_status,
+            body=body,
             match=[
                 responses.matchers.query_param_matcher(
                     {"prefix": key, "download": "true"}
                 ),
-                responses.matchers.header_matcher(auth),
+                responses.matchers.header_matcher({**auth, **range_header}),
             ],
         )
 
@@ -242,7 +277,6 @@ def test_download_zarr_storage(
         args[:0] = ["--zarr", f"path:{selected_key}"]
     result = CliRunner().invoke(download, args, catch_exceptions=False)
     assert result.exit_code == 0, result.output
-    zarr_path = tmp_path / "sample.zarr"
     assert {
         file.relative_to(zarr_path).as_posix(): file.read_bytes()
         for file in zarr_path.rglob("*")
@@ -252,8 +286,10 @@ def test_download_zarr_storage(
     for key in chunk_files:
         requested = key in expected_files
         assert archive_requests[key].call_count == int(
-            requested and storage_status != 200
+            requested and storage_status not in (200, 206, 500)
         )
+        if key in retry_requests:
+            assert retry_requests[key].call_count == int(requested)
         if key in direct_requests:
             direct = direct_requests[key]
             assert direct.call_count == int(requested)
