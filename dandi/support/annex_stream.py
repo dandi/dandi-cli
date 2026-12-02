@@ -1,33 +1,10 @@
 """
-Reading the content of annexed files of git-annex_ repositories (such as
-DataLad_ datasets) that is not present locally, by streaming it with
-datalad-fuse_.
+Streaming the missing content of annexed files (e.g., of a DataLad Dandiset)
+from the URLs git-annex knows for it, with datalad-fuse_'s adapter, which reads
+HDF5-based files with remfile, fetching only the parts that are read.  Requires
+``pip install "dandi[datalad]"`` and git-annex.
 
-In a git-annex repository, a (locked) annexed file is a symbolic link into
-:file:`.git/annex/objects/`, which is broken until the content is fetched.
-datalad-fuse can mount such a repository with FUSE so that the content is
-streamed on demand, but its adapter, which the mount is built on, also opens
-the files directly, with no mount: it asks git-annex where the content is
-(``git annex whereis``) and reads it over HTTP(S), from the first of its URLs
-that can be read, with remfile_ for HDF5-based files (such as NWB).  remfile
-fetches only the parts of a file that are read, in requests sized for the
-access pattern of HDF5, so that the files of a DataLad Dandiset can be read
-(e.g., for their metadata, or to be validated) without downloading the
-(possibly terabytes of) data.
-
-For a DataLad Dandiset, git-annex lists the DANDI Archive's API download URL
-(which redirects to S3) before the direct S3 URL.
-
-This requires datalad-fuse with its remfile backend (``pip install
-"dandi[datalad]"``), which requires DataLad and git-annex.  No ``git annex``
-command is run in a repository in which git-annex is not initialized (e.g., a
-fresh ``git clone``), as it would initialize git-annex there, modifying the
-repository.
-
-.. _git-annex: https://git-annex.branchable.com
-.. _DataLad: https://www.datalad.org
 .. _datalad-fuse: https://github.com/datalad/datalad-fuse
-.. _remfile: https://github.com/flatironinstitute/remfile
 """
 
 from __future__ import annotations
