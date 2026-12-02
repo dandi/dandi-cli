@@ -46,16 +46,9 @@ from ..utils import get_module_version
 
 lgr = logging.getLogger("dandi.support.annex_stream")
 
-# Options of the datalad-fuse adapter shared by all files (see
-# `datalad_fuse.adapter.get_shared_adapter()`), which takes absolute paths.
-# caching=False: do not keep the streamed content on disk, in the dataset.
-# init_annex=False: do not initialize git-annex in a repository in which it is
-# not, modifying it.
-# backends: always read HDF5-based files (such as NWB) with remfile, whatever a
-# dataset configures (datalad.fusefs.backends), as it reads in the calling
-# thread: h5py holds a global lock while it reads, and fsspec, which reads in
-# another thread, could deadlock with h5py finalizers run by a garbage
-# collection there.
+# Options of datalad-fuse's shared adapter: do not keep streamed content on
+# disk, nor initialize git-annex, and read HDF5-based files with remfile
+# whatever a dataset configures
 _ADAPTER_OPTIONS: dict[str, Any] = {
     "caching": False,
     "init_annex": False,
@@ -112,14 +105,10 @@ class AnnexedReadableFile(Readable):
 
 def annex_fingerprint(source: Any) -> tuple[str, str] | None:
     """
-    Fingerprint of ``source`` for ``PersistentCache.memoize_path``
-
-    Pass it as ``custom_fingerprint`` to cache the results of a function of a
-    local path or a `Readable` under the git-annex key of a locked annexed
-    file, paired with its path (see `fscacher.annex_key_fingerprint`), rather
-    than under ``stat()``: the content of an `AnnexedReadableFile`, which is
-    not present locally, cannot be ``stat()``-ed.  Anything else is handled as
-    without this.
+    Fingerprint for ``PersistentCache.memoize_path(custom_fingerprint=...)``:
+    the path and git-annex key of a locked annexed file (or
+    `AnnexedReadableFile`), whose missing content cannot be ``stat()``-ed, or
+    `None` for anything else
     """
     from fscacher import annex_key_fingerprint  # Avoiding heavy import
 
@@ -130,11 +119,9 @@ def annex_fingerprint(source: Any) -> tuple[str, str] | None:
 
 def get_annexed_readable(path: str | Path) -> AnnexedReadableFile | None:
     """
-    Return an `AnnexedReadableFile` for streaming the content of the annexed
-    file at ``path``, or `None` if datalad-fuse (with remfile) is not
-    installed, ``path`` is not a (locked) annexed file whose content is missing
-    in a repository in which git-annex is initialized, its key does not record
-    the size of the content, or git-annex knows no URL to stream it from
+    An `AnnexedReadableFile` streaming the missing content of the annexed file
+    at ``path``, or `None` if it cannot be (e.g., datalad-fuse is not
+    installed, or git-annex knows no URL for the content)
     """
     filepath = Path(os.path.abspath(path))
     if not filepath.is_symlink() or filepath.exists():
@@ -145,8 +132,7 @@ def get_annexed_readable(path: str | Path) -> AnnexedReadableFile | None:
     try:
         content = _get_remote_content_cached()(filepath)
     except Exception as e:
-        # E.g., a repository in which git-annex is not initialized, or without
-        # any commit
+        # E.g., a repository in which git-annex is not initialized
         lgr.debug("%s: Cannot be read with datalad-fuse: %s", filepath, e)
         return None
     if content is None:
@@ -165,11 +151,9 @@ def get_annexed_readable(path: str | Path) -> AnnexedReadableFile | None:
 
 def _get_remote_content(filepath: Path) -> tuple[str, int, str] | None:
     """
-    The git-annex key, size and first URL of the content, not present locally,
-    of the annexed file at ``filepath`` (an absolute path), or `None` if the
-    file is not annexed or has its content, its key does not record the size,
-    or git-annex knows no URL for it.  Raises an exception if git-annex is not
-    initialized in the repository.
+    The git-annex key, size and first URL of the missing content of the
+    annexed file at ``filepath``, or `None` if it is not such a file or any of
+    them is unknown.  Raises if git-annex is not initialized.
     """
     from datalad_fuse.adapter import FileState, get_shared_adapter
 
