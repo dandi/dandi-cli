@@ -121,9 +121,7 @@ def annex_fingerprint(source: Any) -> tuple[str, str] | None:
     not present locally, cannot be ``stat()``-ed.  Anything else is handled as
     without this.
     """
-    # Avoid heavy import (fscacher imports joblib, which imports numpy) when
-    # this module is imported, e.g., by the CLI:
-    from fscacher import annex_key_fingerprint
+    from fscacher import annex_key_fingerprint  # Avoiding heavy import
 
     if isinstance(source, AnnexedReadableFile):
         source = source.filepath
@@ -199,9 +197,7 @@ def _get_remote_content_cached() -> Callable[[Path], tuple[str, int, str] | None
     `_get_remote_content()`, cached under the git-annex key of the file (see
     `annex_fingerprint`), as finding the URLs runs ``git annex whereis``
     """
-    # Avoid heavy import (fscacher imports joblib, which imports numpy) when
-    # this module is imported, e.g., by the CLI:
-    import datalad_fuse
+    import datalad_fuse  # Avoiding heavy import
     from fscacher import PersistentCache
 
     remote_content_cache = PersistentCache(
