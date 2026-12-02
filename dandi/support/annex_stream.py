@@ -33,6 +33,7 @@ repository.
 from __future__ import annotations
 
 import atexit
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import cache
@@ -43,6 +44,7 @@ import subprocess
 from typing import IO, Any, cast
 
 from ..misctypes import Readable
+from ..utils import get_module_version
 
 lgr = logging.getLogger("dandi.support.annex_stream")
 
@@ -175,15 +177,31 @@ def get_annexed_readable(path: str | Path) -> AnnexedReadableFile | None:
         return None
     if not annex_initialized(filepath.parent):
         return None
-    from datalad_fuse.adapter import FileState
-
     try:
-        dsap, relpath = get_adapter().resolve_dataset(filepath)
-        state, key = dsap.get_file_state(relpath)
+        content = _get_remote_content_cached()(filepath)
     except Exception as e:
         # E.g., a repository without any commit
         lgr.debug("%s: Cannot be read with datalad-fuse: %s", filepath, e)
         return None
+    if content is None:
+        return None
+    key, size, url = content
+    return AnnexedReadableFile(
+        filepath=filepath, key=key, size=size, url=url, adapter=get_adapter()
+    )
+
+
+def _get_remote_content(filepath: Path) -> tuple[str, int, str] | None:
+    """
+    The git-annex key, size and first URL of the content, not present locally,
+    of the annexed file at ``filepath`` (an absolute path), or `None` if the
+    file is not annexed or has its content, its key does not record the size,
+    or git-annex knows no URL for it
+    """
+    from datalad_fuse.adapter import FileState
+
+    dsap, relpath = get_adapter().resolve_dataset(filepath)
+    state, key = dsap.get_file_state(relpath)
     if state is not FileState.NO_CONTENT or key is None:
         return None
     if key.size is None:
@@ -193,6 +211,28 @@ def get_annexed_readable(path: str | Path) -> AnnexedReadableFile | None:
     if url is None:
         lgr.debug("%s: git-annex knows no URL for key %s", filepath, key)
         return None
-    return AnnexedReadableFile(
-        filepath=filepath, key=str(key), size=key.size, url=url, adapter=get_adapter()
+    return str(key), key.size, url
+
+
+@cache
+def _get_remote_content_cached() -> Callable[[Path], tuple[str, int, str] | None]:
+    """
+    `_get_remote_content()`, cached under the git-annex key of the file (see
+    `annex_fingerprint`), as finding the URLs runs ``git annex whereis``
+    """
+    # Avoid heavy import (fscacher imports joblib, which imports numpy) when
+    # this module is imported, e.g., by the CLI:
+    import datalad_fuse
+    from fscacher import PersistentCache
+
+    remote_content_cache = PersistentCache(
+        name="dandi-annex-stream",
+        tokens=[get_module_version(datalad_fuse)],
+        envvar="DANDI_CACHE",
+    )
+    return cast(
+        "Callable[[Path], tuple[str, int, str] | None]",
+        remote_content_cache.memoize_path(custom_fingerprint=annex_fingerprint)(
+            _get_remote_content
+        ),
     )
