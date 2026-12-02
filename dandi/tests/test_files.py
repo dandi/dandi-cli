@@ -19,7 +19,7 @@ import pytest
 import zarr
 
 from .fixtures import SampleDandiset
-from .test_helpers import TWO_ARRAY_ZARR_LAYOUT, zarr_format_of
+from .test_helpers import TWO_ARRAY_ZARR_LAYOUT, mkzarrnode, zarr_format_of
 from .. import get_logger
 from ..bids_validator_deno import _bids_version, bids_validate
 from ..consts import ZARR_MIME_TYPE, dandiset_metadata_file
@@ -630,6 +630,29 @@ def test_validate_zarr_deep_via_excluded_dotfiles(tmp_path: Path) -> None:
     mkpaths(zarr_path, ".git/a/b/c/d/e/f/g.txt", "a/b/c/.git/d/e/f/g.txt")
     zf = dandi_file(zarr_path)
     assert zf.get_validation_errors() == []
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("zarr_format", [2, 3])
+def test_validate_deep_zarr_chunk_keys(tmp_path: Path, zarr_format: int) -> None:
+    """The chunk keys of an array do not count towards the depth of a Zarr
+    (https://github.com/dandi/dandi-cli/issues/1919)"""
+    zarr_path = tmp_path / "foo.zarr"
+    groups = "processing/pose_estimation/RightCamera/PoseEstimationSeriesTubeTop"
+    parts = groups.split("/")
+    for i in range(len(parts) + 1):
+        mkzarrnode(zarr_path.joinpath(*parts[:i]), zarr_format=zarr_format)
+    array = zarr_path / groups / "data"
+    mkzarrnode(array, node_type="array", zarr_format=zarr_format)
+    # As with the default chunk key encoding of Zarr v3, or with "/" as
+    # dimension separator in Zarr v2
+    mkpaths(array, "c/1/0" if zarr_format == 3 else "1/0/0/0")
+    zf = ZarrAsset(filepath=zarr_path, path="foo.zarr", dandiset_path=None)
+    assert not zf._is_too_deep()
+    # But groups count: a file 8 directories deep is too deep
+    for subgroup in ("a", "a/b", "a/b/c"):
+        mkzarrnode(zarr_path / groups / subgroup, zarr_format=zarr_format)
+    assert zf._is_too_deep()
 
 
 VALID_STORES_PATH = "data/zarr3_stores/valid_stores"
