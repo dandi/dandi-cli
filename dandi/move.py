@@ -25,7 +25,7 @@ import shutil
 from typing import NewType
 
 from . import get_logger
-from .consts import DandiInstance, ZARR_EXTENSIONS, dandiset_metadata_file
+from .consts import ZARR_EXTENSIONS, DandiInstance, dandiset_metadata_file
 from .dandiapi import DandiAPIClient, RemoteAsset, RemoteDandiset
 from .dandiarchive import DandisetURL, parse_dandi_url
 from .dandiset import Dandiset
