@@ -7,7 +7,7 @@ from functools import cached_property
 import json
 from pathlib import Path
 from threading import Lock
-from typing import Any
+from typing import Any, ClassVar
 import weakref
 
 from dandischema.models import (
@@ -143,6 +143,8 @@ class BIDSDatasetDescriptionAsset(LocalFileAsset):
     The :file:`dataset_description.json` file for a BIDS dataset, used to
     perform operations on the dataset as a whole
     """
+
+    is_bids: ClassVar[bool] = True
 
     #: A list of all other assets in the dataset
     dataset_files: list[BIDSAsset] = field(default_factory=list)
@@ -389,6 +391,8 @@ class BIDSAsset(LocalFileAsset):
     Base class for non-:file:`dataset_description.json` assets in BIDS datasets
     """
 
+    is_bids: ClassVar[bool] = True
+
     #: A weak reference to the :file:`dataset_description.json` file for the
     #: containing dataset.
     #:
@@ -520,7 +524,7 @@ class ZarrBIDSAsset(ZarrAsset, BIDSAsset):
     ) -> BareAsset:
         metadata = self.get_bids_metadata(digest)
         metadata.encodingFormat = ZARR_MIME_TYPE
-        if self.path.endswith(".ome.zarr"):
+        if self.is_ome_zarr:
             _add_data_standard(metadata, StandardsType(**ome_ngff_standard))
         return metadata
 

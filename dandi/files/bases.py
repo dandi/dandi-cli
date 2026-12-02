@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 import re
 from threading import Lock
-from typing import IO, Any, Generic
+from typing import IO, Any, ClassVar, Generic
 from xml.etree.ElementTree import fromstring
 
 import dandischema
@@ -25,6 +25,7 @@ from pydantic_core import ErrorDetails
 import requests
 
 import dandi
+from dandi.consts import NWB_ZARR_SUFFIX
 from dandi.dandiapi import (
     RemoteAsset,
     RemoteDandiset,
@@ -232,7 +233,18 @@ class LocalAsset(DandiFile):
     #: (i.e., relative to the Dandiset's root)
     path: str
 
+    #: Whether the asset is part of a BIDS dataset
+    is_bids: ClassVar[bool] = False
+
     _DUMMY_DIGEST = DUMMY_DANDI_ETAG
+
+    @property
+    def is_nwb(self) -> bool:
+        """
+        Whether the asset is an NWB file, stored as HDF5 (:file:`*.nwb`) or as
+        Zarr (:file:`*.nwb.zarr`)
+        """
+        return self.filepath.name.endswith((".nwb", NWB_ZARR_SUFFIX))
 
     @abstractmethod
     def get_digest(self) -> Digest:
@@ -575,10 +587,15 @@ class LocalFileAsset(LocalAsset):
 
 
 class NWBAsset(LocalFileAsset):
-    """Representation of a local NWB file"""
+    """
+    Representation of a local NWB file
+
+    Its methods take any `LocalAsset` which `is_nwb` as ``self``, so that
+    assets of other classes, e.g. NWB files stored as Zarr, can use them.
+    """
 
     def get_metadata(
-        self,
+        self: LocalAsset,
         digest: Digest | None = None,
         ignore_errors: bool = True,
     ) -> BareAsset:
@@ -605,7 +622,7 @@ class NWBAsset(LocalFileAsset):
 
     # TODO: @validate_cache.memoize_path
     def get_validation_errors(
-        self,
+        self: LocalAsset,
         schema_version: str | None = None,
         devel_debug: bool = False,
         missing_file_content: MissingFileContent | None = None,
@@ -636,8 +653,8 @@ class NWBAsset(LocalFileAsset):
             errors.extend(pynwb_validate(self.filepath, devel_debug=devel_debug))
             if schema_version is not None:
                 errors.extend(
-                    super().get_validation_errors(
-                        schema_version=schema_version, devel_debug=devel_debug
+                    LocalAsset.get_validation_errors(
+                        self, schema_version=schema_version, devel_debug=devel_debug
                     )
                 )
             else:
@@ -686,11 +703,10 @@ class NWBAsset(LocalFileAsset):
                     )
 
         # Avoid circular imports by importing within function:
-        from .bids import NWBBIDSAsset
         from ..organize import validate_organized_path
 
         # Path-layout validation always runs (doesn't need content)
-        if not isinstance(self, NWBBIDSAsset) and self.dandiset_path is not None:
+        if not self.is_bids and self.dandiset_path is not None:
             errors.extend(
                 validate_organized_path(self.path, self.filepath, self.dandiset_path)
             )
