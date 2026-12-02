@@ -283,6 +283,10 @@ def test_annexed_readable_annex_initialized_later(
         ["git", "clone", "-q", str(nwb.parent.parent), str(clone)], check=True
     )
     cloned = clone / "sub-01" / "sub-01.nwb"
+    # `git annex init` commits (to the git-annex branch)
+    for var in ["GIT_AUTHOR", "GIT_COMMITTER"]:
+        monkeypatch.setenv(f"{var}_NAME", "DANDI tests")
+        monkeypatch.setenv(f"{var}_EMAIL", "tests@dandiarchive.org")
     monkeypatch.delenv("DANDI_CACHE", raising=False)
     _get_remote_content_cached.cache_clear()
     try:
