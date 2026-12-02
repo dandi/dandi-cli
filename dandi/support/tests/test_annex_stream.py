@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from typing import Any
 
 from fscacher import PersistentCache
 import h5py
@@ -16,6 +17,7 @@ import pytest
 
 from ..annex_stream import (
     AnnexedReadableFile,
+    _get_remote_content_cached,
     annex_fingerprint,
     annex_initialized,
     can_stream,
@@ -282,3 +284,33 @@ def test_annexed_readable_cached_by_key(
     assert neurodata_types(get_annexed_readable(nwb)) == expected
     assert neurodata_types(nwb) == expected
     assert server.ranged_requests == requests
+
+
+@pytest.mark.ai_generated
+def test_annexed_readable_remote_content_cached_by_key(
+    streamed_nwb: tuple[Path, RangeHTTPServer], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    The key and URL of a file are looked up (which runs ``git annex whereis``)
+    once per key, unlike in the other tests, which look at the content
+    """
+    from datalad_fuse.adapter import DatasetAdapter
+
+    nwb, _ = streamed_nwb
+    looked_up: list[str] = []
+    get_urls = DatasetAdapter.get_urls
+
+    def counting_get_urls(self: DatasetAdapter, key: str) -> Any:
+        looked_up.append(key)
+        return get_urls(self, key)
+
+    monkeypatch.setattr(DatasetAdapter, "get_urls", counting_get_urls)
+    monkeypatch.delenv("DANDI_CACHE", raising=False)
+    _get_remote_content_cached.cache_clear()
+    try:
+        r = get_annexed_readable(nwb)
+        assert r is not None
+        assert get_annexed_readable(nwb) == r
+        assert looked_up == [r.key]
+    finally:
+        _get_remote_content_cached.cache_clear()
