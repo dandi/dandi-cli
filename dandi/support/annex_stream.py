@@ -1,0 +1,174 @@
+"""
+Streaming the missing content of annexed files (e.g., of a DataLad Dandiset)
+from the URLs git-annex knows for it, with datalad-fuse_'s adapter, which reads
+HDF5-based files with remfile, fetching only the parts that are read.  Requires
+``pip install "dandi[datalad]"`` and git-annex.
+
+.. _datalad-fuse: https://github.com/datalad/datalad-fuse
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime
+from functools import cache
+import logging
+import os
+from pathlib import Path
+from typing import IO, Any, cast
+
+from ..misctypes import Readable
+from ..utils import get_module_version
+
+lgr = logging.getLogger("dandi.support.annex_stream")
+
+# Options of datalad-fuse's shared adapter: do not keep streamed content on
+# disk, nor initialize git-annex, and read HDF5-based files with remfile
+# whatever a dataset configures
+_ADAPTER_OPTIONS: dict[str, Any] = {
+    "caching": False,
+    "init_annex": False,
+    "backends": "remfile,fsspec",
+}
+
+
+def can_stream() -> bool:
+    """
+    Whether the requirements for streaming are installed: datalad-fuse with
+    its adapter, and remfile
+    """
+    try:
+        import datalad_fuse.adapter  # noqa: F401
+        import remfile  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+@dataclass
+class AnnexedReadableFile(Readable):
+    """
+    A `Readable` for a (locked) annexed file at ``filepath`` (a broken symbolic
+    link) whose content is not present locally, which is streamed with
+    datalad-fuse (see the module docstring).  ``url`` is only the first URL
+    known for the content, for reporting: if it cannot be read, datalad-fuse
+    tries the others.
+
+    Instances are obtained by calling `get_annexed_readable()`.
+    """
+
+    filepath: Path
+    key: str
+    size: int
+    url: str
+    adapter: Any = field(repr=False, compare=False)
+
+    def open(self) -> IO[bytes]:
+        return cast("IO[bytes]", self.adapter.open(self.filepath, "rb"))
+
+    def get_size(self) -> int:
+        return self.size
+
+    def get_mtime(self) -> datetime | None:
+        return None
+
+    def get_filename(self) -> str:
+        return self.filepath.name
+
+    def __str__(self) -> str:
+        return str(self.filepath)
+
+
+def annex_fingerprint(source: Any) -> tuple[str, str] | None:
+    """
+    Fingerprint for ``PersistentCache.memoize_path(custom_fingerprint=...)``:
+    the path and git-annex key of a locked annexed file (or
+    `AnnexedReadableFile`), whose missing content cannot be ``stat()``-ed, or
+    `None` for anything else
+    """
+    from fscacher import annex_key_fingerprint  # Avoiding heavy import
+
+    if isinstance(source, AnnexedReadableFile):
+        source = source.filepath
+    return cast("tuple[str, str] | None", annex_key_fingerprint(source))
+
+
+def get_annexed_readable(path: str | Path) -> AnnexedReadableFile | None:
+    """
+    An `AnnexedReadableFile` streaming the missing content of the annexed file
+    at ``path``, or `None` if it cannot be (e.g., datalad-fuse is not
+    installed, or git-annex knows no URL for the content)
+    """
+    filepath = Path(os.path.abspath(path))
+    if not filepath.is_symlink() or filepath.exists():
+        # Not a broken symbolic link
+        return None
+    if not can_stream():
+        return None
+    try:
+        content = _get_remote_content_cached()(filepath)
+    except Exception as e:
+        # E.g., a repository in which git-annex is not initialized
+        lgr.debug("%s: Cannot be read with datalad-fuse: %s", filepath, e)
+        return None
+    if content is None:
+        return None
+    from datalad_fuse.adapter import get_shared_adapter
+
+    key, size, url = content
+    return AnnexedReadableFile(
+        filepath=filepath,
+        key=key,
+        size=size,
+        url=url,
+        adapter=get_shared_adapter(**_ADAPTER_OPTIONS),
+    )
+
+
+def _get_remote_content(filepath: Path) -> tuple[str, int, str] | None:
+    """
+    The git-annex key, size and first URL of the missing content of the
+    annexed file at ``filepath``, or `None` if it is not such a file or any of
+    them is unknown.  Raises if git-annex is not initialized.
+    """
+    from datalad_fuse.adapter import FileState, get_shared_adapter
+
+    dsap, relpath = get_shared_adapter(**_ADAPTER_OPTIONS).resolve_dataset(filepath)
+    if dsap.annex_disabled:
+        # Raised, not returning `None`, which would be cached under the
+        # git-annex key of the file, which `git annex init` does not change
+        raise RuntimeError("git-annex is not initialized in the repository")
+    state, key = dsap.get_file_state(relpath)
+    if state is not FileState.NO_CONTENT or key is None:
+        return None
+    if key.size is None:
+        lgr.debug("%s: The key %s does not record the size", filepath, key)
+        return None
+    url = next(dsap.get_urls(str(key)), None)
+    if url is None:
+        lgr.debug("%s: git-annex knows no URL for key %s", filepath, key)
+        return None
+    return str(key), key.size, url
+
+
+@cache
+def _get_remote_content_cached() -> Callable[[Path], tuple[str, int, str] | None]:
+    """
+    `_get_remote_content()`, cached under the git-annex key of the file (see
+    `annex_fingerprint`), as finding the URLs runs ``git annex whereis``
+    """
+    import datalad_fuse  # Avoiding heavy import
+    from fscacher import PersistentCache
+
+    remote_content_cache = PersistentCache(
+        name="dandi-annex-stream",
+        tokens=[get_module_version(datalad_fuse)],
+        envvar="DANDI_CACHE",
+    )
+    return cast(
+        "Callable[[Path], tuple[str, int, str] | None]",
+        remote_content_cache.memoize_path(custom_fingerprint=annex_fingerprint)(
+            _get_remote_content
+        ),
+    )
