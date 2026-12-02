@@ -49,6 +49,19 @@ from ..utils import get_module_version
 lgr = logging.getLogger("dandi.support.annex_stream")
 
 
+def can_stream() -> bool:
+    """
+    Whether the requirements for streaming are installed: datalad-fuse with
+    its adapter, and remfile
+    """
+    try:
+        import datalad_fuse.adapter  # noqa: F401
+        import remfile  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
 @cache
 def get_adapter() -> Any:
     """
@@ -146,19 +159,6 @@ def annex_fingerprint(source: Any) -> tuple[str, str] | None:
     if isinstance(source, AnnexedReadableFile):
         source = source.filepath
     return cast("tuple[str, str] | None", annex_key_fingerprint(source))
-
-
-def can_stream() -> bool:
-    """
-    Whether the requirements for streaming are installed: datalad-fuse with
-    its adapter, and remfile
-    """
-    try:
-        import datalad_fuse.adapter  # noqa: F401
-        import remfile  # noqa: F401
-    except ImportError:
-        return False
-    return True
 
 
 def get_annexed_readable(path: str | Path) -> AnnexedReadableFile | None:
