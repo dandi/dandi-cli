@@ -444,10 +444,23 @@ example:
 - os: ubuntu-latest
   python: '3.11'
   mode: dandi-api
+  dev_setup: zarr-upload-urls
+  dandi_archive: '3018'
+  dandi_cli: '1997'
+- os: ubuntu-latest
+  python: '3.11'
+  mode: dandi-api
   dev_setup: zarr-publishing
   dandi_archive: '3018 3006'
-  dandi_cli: '2004 1997 1988'
+  dandi_cli: '1997 2007'
 ```
+
+Here dandi-archive#3006 is stacked upon dandi-archive#3018, and so are their
+client sides, dandi-cli#2007 upon dandi-cli#1997.  There is a setup per level
+of the stacks, i.e. per state the two repositories will be in as the pull
+requests get merged, bottom first.  That is also how a pull request gets
+tested without the ones stacked upon it: give it a setup that does not list
+them.
 
 Such a run happens whenever the tests run (pull requests, pushes to `master`,
 nightly), so that each of the listed dandi-cli pull requests gets tested in
@@ -456,10 +469,10 @@ nothing), and so does any unrelated change.  Things to know:
 
 - Pull requests that do not merge cleanly with one another fail the run with
   an error naming the conflicting files.  Resolve that in the pull requests,
-  e.g. by stacking one upon the other, like the dandi-archive ones above, or
-  list a (draft) pull request that merges them, like the dandi-cli one above
-  -- first, followed by the pull requests it combines.  Merge those into it
-  again when they move on in a way that conflicts with it.
+  e.g. by stacking one upon the other, like the ones above, or list a (draft)
+  pull request that merges them -- first, followed by the pull requests it
+  combines.  Rebase the upper one, or merge them into the combining one again,
+  when they move on in a way that conflicts with it.
 - A pull request merged into the default branch meanwhile gets a warning, and
   what is based on it (stacked upon it, or combining it) still merges, even if
   it was squashed.  One closed without merging is an error, and so is a list

@@ -68,19 +68,25 @@ jobs:
           # order, into dandi-archive's master (to build the image of the
           # archive from) and into the dandi-cli being tested.  See
           # "Development setups" in DEVELOPMENT.md.
+          # Publishing of Dandisets with Zarrs is developed as two stacks:
+          # dandi-archive#3018 (track Zarr upload URLs, defer ingestion) with
+          # its client side dandi-cli#1997, and upon them dandi-archive#3006
+          # (published Zarrs are immutable) with dandi-cli#2007 (#1988
+          # rebased onto #1997).  One setup per level of the stacks, i.e. per
+          # state the two repositories are to be in as those get merged: the
+          # first is also where #1997 gets tested without #2007.
           - os: ubuntu-latest
             python: '3.11'
             mode: dandi-api
-            # Publishing of Dandisets with Zarrs: dandi-archive#3018 (track
-            # Zarr upload URLs, defer ingestion) and dandi-archive#3006 (based
-            # on it; published Zarrs are immutable), with their client sides
-            # dandi-cli#1997 and dandi-cli#1988, which conflict with one
-            # another and so are taken as combined in dandi-cli#2004 (they
-            # are listed too, for their later commits and for merge-refs.sh
-            # to cope with one of them getting squash-merged)
+            dev_setup: zarr-upload-urls
+            dandi_archive: '3018'
+            dandi_cli: '1997'
+          - os: ubuntu-latest
+            python: '3.11'
+            mode: dandi-api
             dev_setup: zarr-publishing
             dandi_archive: '3018 3006'
-            dandi_cli: '2004 1997 1988'
+            dandi_cli: '1997 2007'
           - os: ubuntu-latest
             python: 3.14
             mode: obolibrary-only
