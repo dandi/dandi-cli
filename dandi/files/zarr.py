@@ -617,9 +617,14 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
         metadata = get_default_metadata(self.filepath, digest=digest)
         metadata.encodingFormat = ZARR_MIME_TYPE
         metadata.path = self.path
-        if self.path.endswith(".ome.zarr"):
+        if self.is_ome_zarr:
             _add_data_standard(metadata, StandardsType(**ome_ngff_standard))
         return metadata
+
+    @property
+    def is_ome_zarr(self) -> bool:
+        """Whether the asset is an OME-Zarr (:file:`*.ome.zarr`)"""
+        return self.filepath.name.endswith(".ome.zarr")
 
     def get_validation_errors(
         self,
@@ -644,7 +649,7 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
                 )
             )
 
-        if self.path.endswith(".nwb.zarr") and sys.version_info < NWB_ZARR_MIN_PYTHON:
+        if self.is_nwb and sys.version_info < NWB_ZARR_MIN_PYTHON:
             errors.append(
                 ValidationResult(
                     origin=ORIGIN_VALIDATION_DANDI_ZARR,
