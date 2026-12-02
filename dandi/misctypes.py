@@ -355,9 +355,7 @@ class RemoteReadableAsset(Readable):
 
     .. versionchanged:: 0.83.0
 
-        HDF5-based files are read with remfile instead of fsspec.  For these,
-        the file object supports ``seek()``, ``tell()`` and sized ``read()``
-        calls, as needed by h5py.
+        HDF5-based files are read with remfile instead of fsspec.
 
     .. _fsspec: http://github.com/fsspec/filesystem_spec
     .. _remfile: https://github.com/magland/remfile

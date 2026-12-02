@@ -32,7 +32,6 @@ repository.
 
 from __future__ import annotations
 
-import atexit
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -40,7 +39,6 @@ from functools import cache
 import logging
 import os
 from pathlib import Path
-import subprocess
 from typing import IO, Any, cast
 
 from ..misctypes import Readable
@@ -48,50 +46,34 @@ from ..utils import get_module_version
 
 lgr = logging.getLogger("dandi.support.annex_stream")
 
+# Options of the datalad-fuse adapter shared by all files (see
+# `datalad_fuse.adapter.get_shared_adapter()`), which takes absolute paths.
+# caching=False: do not keep the streamed content on disk, in the dataset.
+# init_annex=False: do not initialize git-annex in a repository in which it is
+# not, modifying it.
+# backends: always read HDF5-based files (such as NWB) with remfile, whatever a
+# dataset configures (datalad.fusefs.backends), as it reads in the calling
+# thread: h5py holds a global lock while it reads, and fsspec, which reads in
+# another thread, could deadlock with h5py finalizers run by a garbage
+# collection there.
+_ADAPTER_OPTIONS: dict[str, Any] = {
+    "caching": False,
+    "init_annex": False,
+    "backends": "remfile,fsspec",
+}
 
-@cache
-def get_adapter() -> Any:
+
+def can_stream() -> bool:
     """
-    The datalad-fuse adapter shared by all files, rooted at the filesystem
-    root so that it serves files of any dataset, and closed at exit
-    """
-    # Optional dependency:
-    from datalad_fuse.adapter import RemoteFilesystemAdapter
-
-    # caching=False: do not keep the streamed content on disk, in the dataset.
-    # backends: always read HDF5-based files (such as NWB) with remfile,
-    # whatever a dataset configures (datalad.fusefs.backends), as it reads in
-    # the calling thread: h5py holds a global lock while it reads, and fsspec,
-    # which reads in another thread, could deadlock with h5py finalizers run by
-    # a garbage collection there.
-    # The root and all paths passed to the adapter must be absolute.  (Files
-    # are only handed to the adapter in repositories in which git-annex is
-    # initialized: see `annex_initialized()`.)
-    adapter = RemoteFilesystemAdapter(
-        Path(os.path.abspath(os.sep)),
-        caching=False,
-        backends="remfile,fsspec",
-    )
-    atexit.register(adapter.__exit__, None, None, None)
-    return adapter
-
-
-@cache
-def annex_initialized(directory: Path) -> bool:
-    """
-    Whether ``directory`` is in a Git repository in which git-annex is
-    initialized.  (This is checked before handing a file to datalad-fuse,
-    which would otherwise load the dataset with DataLad only to find out.)
+    Whether the requirements for streaming are installed: datalad-fuse with
+    its adapter, and remfile
     """
     try:
-        r = subprocess.run(
-            ["git", "-C", str(directory), "config", "--get", "annex.uuid"],
-            capture_output=True,
-            text=True,
-        )
-    except FileNotFoundError:
+        import datalad_fuse.adapter  # noqa: F401
+        import remfile  # noqa: F401
+    except ImportError:
         return False
-    return r.returncode == 0 and bool(r.stdout.strip())
+    return True
 
 
 @dataclass
@@ -148,19 +130,6 @@ def annex_fingerprint(source: Any) -> tuple[str, str] | None:
     return cast("tuple[str, str] | None", annex_key_fingerprint(source))
 
 
-def can_stream() -> bool:
-    """
-    Whether the requirements for streaming are installed: datalad-fuse with
-    its adapter, and remfile
-    """
-    try:
-        import datalad_fuse.adapter  # noqa: F401
-        import remfile  # noqa: F401
-    except ImportError:
-        return False
-    return True
-
-
 def get_annexed_readable(path: str | Path) -> AnnexedReadableFile | None:
     """
     Return an `AnnexedReadableFile` for streaming the content of the annexed
@@ -175,19 +144,24 @@ def get_annexed_readable(path: str | Path) -> AnnexedReadableFile | None:
         return None
     if not can_stream():
         return None
-    if not annex_initialized(filepath.parent):
-        return None
     try:
         content = _get_remote_content_cached()(filepath)
     except Exception as e:
-        # E.g., a repository without any commit
+        # E.g., a repository in which git-annex is not initialized, or without
+        # any commit
         lgr.debug("%s: Cannot be read with datalad-fuse: %s", filepath, e)
         return None
     if content is None:
         return None
+    from datalad_fuse.adapter import get_shared_adapter
+
     key, size, url = content
     return AnnexedReadableFile(
-        filepath=filepath, key=key, size=size, url=url, adapter=get_adapter()
+        filepath=filepath,
+        key=key,
+        size=size,
+        url=url,
+        adapter=get_shared_adapter(**_ADAPTER_OPTIONS),
     )
 
 
@@ -196,11 +170,16 @@ def _get_remote_content(filepath: Path) -> tuple[str, int, str] | None:
     The git-annex key, size and first URL of the content, not present locally,
     of the annexed file at ``filepath`` (an absolute path), or `None` if the
     file is not annexed or has its content, its key does not record the size,
-    or git-annex knows no URL for it
+    or git-annex knows no URL for it.  Raises an exception if git-annex is not
+    initialized in the repository.
     """
-    from datalad_fuse.adapter import FileState
+    from datalad_fuse.adapter import FileState, get_shared_adapter
 
-    dsap, relpath = get_adapter().resolve_dataset(filepath)
+    dsap, relpath = get_shared_adapter(**_ADAPTER_OPTIONS).resolve_dataset(filepath)
+    if dsap.annex_disabled:
+        # Raised, not returning `None`, which would be cached under the
+        # git-annex key of the file, which `git annex init` does not change
+        raise RuntimeError("git-annex is not initialized in the repository")
     state, key = dsap.get_file_state(relpath)
     if state is not FileState.NO_CONTENT or key is None:
         return None

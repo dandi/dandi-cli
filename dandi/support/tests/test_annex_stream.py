@@ -16,10 +16,10 @@ from pynwb import NWBHDF5IO, NWBFile, TimeSeries
 import pytest
 
 from ..annex_stream import (
+    _ADAPTER_OPTIONS,
     AnnexedReadableFile,
     _get_remote_content_cached,
     annex_fingerprint,
-    annex_initialized,
     can_stream,
     get_annexed_readable,
 )
@@ -257,11 +257,43 @@ def test_annexed_readable_none_not_streamable(
 
 
 @pytest.mark.ai_generated
-def test_annex_initialized_no_git(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_annexed_readable_none_no_git(
+    streamed_nwb: tuple[Path, RangeHTTPServer], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PATH", str(tmp_path / "nonexistent"))
-    assert not annex_initialized(tmp_path)
+    nwb, _ = streamed_nwb
+    monkeypatch.setenv("PATH", str(nwb.parent / "nonexistent"))
+    assert get_annexed_readable(nwb) is None
+
+
+@pytest.mark.ai_generated
+def test_annexed_readable_annex_initialized_later(
+    streamed_nwb: tuple[Path, RangeHTTPServer],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Nothing is cached for a file of a clone in which git-annex is not
+    initialized, so that its content is streamed once git-annex is
+    """
+    from datalad_fuse.adapter import get_shared_adapter
+
+    nwb, _ = streamed_nwb
+    clone = tmp_path / "clone"
+    subprocess.run(
+        ["git", "clone", "-q", str(nwb.parent.parent), str(clone)], check=True
+    )
+    cloned = clone / "sub-01" / "sub-01.nwb"
+    monkeypatch.delenv("DANDI_CACHE", raising=False)
+    _get_remote_content_cached.cache_clear()
+    try:
+        assert get_annexed_readable(cloned) is None
+        subprocess.run(["git", "-C", str(clone), "annex", "init", "-q"], check=True)
+        # The dataset is loaded anew, as by a new process
+        adapter = get_shared_adapter(**_ADAPTER_OPTIONS)
+        adapter.datasets.pop(adapter.get_dataset_path(cloned))
+        assert get_annexed_readable(cloned) is not None
+    finally:
+        _get_remote_content_cached.cache_clear()
 
 
 @pytest.mark.ai_generated
