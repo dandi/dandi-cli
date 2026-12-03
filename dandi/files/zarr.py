@@ -842,9 +842,7 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
                         params={
                             "dandiset": dandiset.identifier,
                             "name": asset_path,
-                            # TEMP: negative control for the development
-                            # setups of run-tests.yml -- REVERT BEFORE MERGE
-                            # "published": "false",
+                            "published": "false",
                         },
                     )
                     zarr_id = old_zarr["zarr_id"]
