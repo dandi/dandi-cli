@@ -27,6 +27,8 @@ from dandischema.models import (
     Software,
     SpeciesType,
     StrainType,
+    bids_standard,
+    nwb_standard,
 )
 from dandischema.models import Dandiset as DandisetMeta
 from dateutil.tz import tzutc
@@ -44,9 +46,15 @@ from semantic_version import Version
 from .fixtures import SampleDandiset
 from .skip import mark
 from .. import __version__
-from ..consts import dandiset_metadata_file, metadata_nwb_subject_fields
+from ..consts import ZARR_MIME_TYPE, dandiset_metadata_file, metadata_nwb_subject_fields
 from ..dandiapi import RemoteBlobAsset
-from ..files import NWBBIDSAsset, dandi_file, find_bids_dataset_description
+from ..files import (
+    NWBBIDSAsset,
+    ZarrBIDSAsset,
+    dandi_file,
+    find_bids_dataset_description,
+)
+from ..files.bases import _SCHEMA_BAREASSET_HAS_DATASTANDARD
 from ..metadata import nwb as metadata_nwb
 from ..metadata.core import prepare_metadata
 from ..metadata.nwb import get_metadata, nwb2asset
@@ -64,7 +72,7 @@ from ..metadata.util import (
     species_map,
     timedelta2duration,
 )
-from ..misctypes import DUMMY_DANDI_ETAG
+from ..misctypes import DUMMY_DANDI_ETAG, DUMMY_DANDI_ZARR_CHECKSUM
 from ..utils import ensure_datetime
 
 METADATA_DIR = Path(__file__).with_name("data") / "metadata"
@@ -187,6 +195,39 @@ def test_nwb_bids_asset_metadata_no_recursion(
     assert participant.identifier == "01"
     assert participant.sex is not None
     assert participant.sex.name == "Unknown"
+
+
+@pytest.mark.ai_generated
+def test_nwb_zarr_bids_asset_metadata(
+    simple2_nwb_zarr: Path, tmp_path: Path, mocker: MockerFixture
+) -> None:
+    """The metadata of an NWB file stored as Zarr in a BIDS dataset merges its
+    BIDS and NWB metadata, as for an `NWBBIDSAsset`"""
+    (tmp_path / dandiset_metadata_file).write_text("identifier: '000027'\n")
+    (tmp_path / "dataset_description.json").write_text(
+        json.dumps({"Name": "Example", "BIDSVersion": "1.10.0"})
+    )
+    file_path = tmp_path / "sub-mouse001" / "ecephys" / "sub-mouse001_ecephys.nwb.zarr"
+    shutil.copytree(simple2_nwb_zarr, file_path)
+    bids_dataset_description = find_bids_dataset_description(file_path)
+    df = dandi_file(
+        file_path, tmp_path, bids_dataset_description=bids_dataset_description
+    )
+    assert isinstance(df, ZarrBIDSAsset) and df.is_nwb and df.is_bids
+    spy = mocker.spy(metadata_nwb, "nwb2asset")
+    metadata = df.get_metadata(digest=DUMMY_DANDI_ZARR_CHECKSUM, ignore_errors=False)
+    assert spy.call_count == 1
+    assert metadata.encodingFormat == ZARR_MIME_TYPE
+    assert metadata.path == "sub-mouse001/ecephys/sub-mouse001_ecephys.nwb.zarr"
+    assert metadata.wasAttributedTo is not None
+    assert metadata.wasAttributedTo[0].identifier == "mouse001"
+    if _SCHEMA_BAREASSET_HAS_DATASTANDARD:
+        # (getattr() as long as dandischema may lack dataStandard)
+        standards = getattr(metadata, "dataStandard", None) or []
+        assert {s.name for s in standards} >= {
+            bids_standard["name"],
+            nwb_standard["name"],
+        }
 
 
 @pytest.mark.parametrize(

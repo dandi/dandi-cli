@@ -615,23 +615,36 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
         digest: Digest | None = None,
         ignore_errors: bool = True,
     ) -> BareAsset:
-        if self._read_as_nwb:
-            # Avoid heavy import by importing within function:
-            from dandi.pynwb_utils import get_nwb_zarr_reading_problem
-
-            if (problem := get_nwb_zarr_reading_problem(self.filepath)) is None:
-                metadata = NWBAsset.get_metadata(self, digest, ignore_errors)
-                # As for any Zarr asset; dataStandard says it is NWB
-                metadata.encodingFormat = ZARR_MIME_TYPE
-                return metadata
-            # As any Zarr then, as before NWB files stored as Zarr were read
-            # (validation reports it as an error)
-            lgr.warning("%s: not extracting NWB metadata: %s", self.filepath, problem)
+        if (metadata := self._get_nwb_metadata(digest, ignore_errors)) is not None:
+            return metadata
         metadata = get_default_metadata(self.filepath, digest=digest)
         metadata.encodingFormat = ZARR_MIME_TYPE
         metadata.path = self.path
         if self.is_ome_zarr:
             _add_data_standard(metadata, StandardsType(**ome_ngff_standard))
+        return metadata
+
+    def _get_nwb_metadata(
+        self, digest: Digest | None, ignore_errors: bool
+    ) -> BareAsset | None:
+        """
+        The metadata of the NWB file which the Zarr is, extracted from it as
+        for any NWB file, or `None` if it is not one, or is not read as one
+        (when it cannot be, with a warning saying why)
+        """
+        if not self._read_as_nwb:
+            return None
+        # Avoid heavy import by importing within function:
+        from dandi.pynwb_utils import get_nwb_zarr_reading_problem
+
+        if (problem := get_nwb_zarr_reading_problem(self.filepath)) is not None:
+            # As any Zarr then, as before NWB files stored as Zarr were read
+            # (validation reports it as an error)
+            lgr.warning("%s: not extracting NWB metadata: %s", self.filepath, problem)
+            return None
+        metadata = NWBAsset.get_metadata(self, digest, ignore_errors)
+        # As for any Zarr asset; dataStandard says it is NWB
+        metadata.encodingFormat = ZARR_MIME_TYPE
         return metadata
 
     @property

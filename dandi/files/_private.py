@@ -96,8 +96,7 @@ class BIDSFileFactory(DandiFileFactory):
 
     CLASSES: ClassVar[Mapping[DandiFileType, type[BIDSAsset]]] = {
         DandiFileType.NWB: NWBBIDSAsset,
-        # TODO: extract the NWB metadata of NWB files stored as Zarr in BIDS
-        # datasets too (they are validated as NWB files)
+        # Including NWB files stored as Zarr (ZarrAsset.is_nwb)
         DandiFileType.ZARR: ZarrBIDSAsset,
         DandiFileType.VIDEO: GenericBIDSAsset,
         DandiFileType.IMAGE: GenericBIDSAsset,

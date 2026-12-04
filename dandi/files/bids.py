@@ -527,6 +527,16 @@ class ZarrBIDSAsset(ZarrAsset, BIDSAsset):
         ignore_errors: bool = True,
     ) -> BareAsset:
         metadata = self.get_bids_metadata(digest)
+        if (nwb_metadata := self._get_nwb_metadata(digest, ignore_errors)) is not None:
+            # An NWB file stored as Zarr: as for an NWBBIDSAsset
+            metadata = BareAsset(
+                **{
+                    **metadata.model_dump(),
+                    **nwb_metadata.model_dump(exclude_none=True),
+                }
+            )
+            # The dataStandard of the NWB metadata replaced the BIDS one
+            self._add_bids_data_standard(metadata)
         metadata.encodingFormat = ZARR_MIME_TYPE
         if self.is_ome_zarr:
             _add_data_standard(metadata, StandardsType(**ome_ngff_standard))
