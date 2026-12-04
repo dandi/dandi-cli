@@ -16,7 +16,7 @@ from pynwb import NWBHDF5IO, NWBFile, TimeSeries
 import pytest
 from pytest_mock import MockerFixture
 
-from .test_helpers import mkzarrnode
+from .test_files import mkzarrnode
 from ..exceptions import NWBZarrReadError
 from ..pynwb_utils import (
     NWB_ZARR_INSTALL_HINT,

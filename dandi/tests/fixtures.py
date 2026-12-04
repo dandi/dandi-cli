@@ -757,6 +757,18 @@ def nwb_dandiset(new_dandiset: SampleDandiset, simple2_nwb: Path) -> SampleDandi
 
 
 @pytest.fixture()
+def nwb_zarr_dandiset(
+    new_dandiset: SampleDandiset, simple2_nwb_zarr: Path
+) -> SampleDandiset:
+    """A new Dandiset with a copy of ``simple2_nwb_zarr``, not uploaded yet"""
+    shutil.copytree(
+        simple2_nwb_zarr,
+        new_dandiset.dspath / "sub-mouse001" / "sub-mouse001.nwb.zarr",
+    )
+    return new_dandiset
+
+
+@pytest.fixture()
 def text_dandiset(new_dandiset: SampleDandiset) -> SampleDandiset:
     (new_dandiset.dspath / "file.txt").write_text("This is test text.\n")
     (new_dandiset.dspath / "subdir1").mkdir()
