@@ -32,6 +32,7 @@ from dandi import __version__ as dandi_version
 from dandi import get_logger
 from dandi.consts import (
     MAX_ZARR_DEPTH,
+    NWB_ZARR_SUFFIX,
     S3_MAX_SINGLE_PART_UPLOAD,
     ZARR_DELETE_BATCH_SIZE,
     ZARR_MIME_TYPE,
@@ -634,8 +635,11 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
         return metadata
 
     @property
+    def is_nwb(self) -> bool:
+        return self.filepath.name.endswith(NWB_ZARR_SUFFIX)
+
+    @property
     def is_ome_zarr(self) -> bool:
-        """Whether the asset is an OME-Zarr (:file:`*.ome.zarr`)"""
         return self.filepath.name.endswith(".ome.zarr")
 
     @property

@@ -837,17 +837,17 @@ def test_asset_kind_predicates(tmp_path: Path) -> None:
     mkzarrnode(bids / "sub-1" / "micr" / "sub-1_sample-A_SPIM.ome.zarr")
     found = find_dandi_files(tmp_path, dandiset_path=tmp_path)
     assert {
-        df.path: (df.is_nwb, df.is_bids, getattr(df, "is_ome_zarr", None))
+        df.path: (df.is_nwb, df.is_bids, df.is_ome_zarr)
         for df in found
         if isinstance(df, LocalAsset)
     } == {
-        "sub-1/sub-1.nwb": (True, False, None),
-        "sub-1/sub-1.mp4": (False, False, None),
+        "sub-1/sub-1.nwb": (True, False, False),
+        "sub-1/sub-1.mp4": (False, False, False),
         "sub-1/sub-1.nwb.zarr": (True, False, False),
         "sub-1/sub-1.ome.zarr": (False, False, True),
         "sub-1/sub-1.zarr": (False, False, False),
-        "bids/dataset_description.json": (False, True, None),
-        "bids/sub-1/ecephys/sub-1_ecephys.nwb": (True, True, None),
+        "bids/dataset_description.json": (False, True, False),
+        "bids/sub-1/ecephys/sub-1_ecephys.nwb": (True, True, False),
         "bids/sub-1/micr/sub-1_sample-A_SPIM.ome.zarr": (False, True, True),
     }
 
