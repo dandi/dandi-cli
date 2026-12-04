@@ -1122,7 +1122,9 @@ def _download_zarr_entry(
         exc.response.close()
         if exc.response.status_code not in (401, 403, 404):
             raise
-        lgr.debug("Falling back to the archive for Zarr %s entry %s", entry.zarr_id, entry)
+        lgr.debug(
+            "Falling back to the archive for Zarr %s entry %s", entry.zarr_id, entry
+        )
         yield from entry.get_download_file_iter()(start_at)
     else:
         with response:
