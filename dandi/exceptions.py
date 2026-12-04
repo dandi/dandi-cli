@@ -134,3 +134,9 @@ class UploadValidationError(UploadError):
     """An upload could not proceed because an asset failed validation."""
 
     pass
+
+
+class ZarrIngestionError(RuntimeError):
+    """A Zarr was modified while waiting for the server to ingest it."""
+
+    pass
