@@ -19,7 +19,7 @@ import pytest
 import zarr
 
 from .fixtures import SampleDandiset
-from .test_helpers import TWO_ARRAY_ZARR_LAYOUT, mkzarrnode, zarr_format_of
+from .test_helpers import TWO_ARRAY_ZARR_LAYOUT, zarr_format_of
 from .. import get_logger
 from ..bids_validator_deno import _bids_version, bids_validate
 from ..consts import ZARR_MIME_TYPE, dandiset_metadata_file
@@ -66,6 +66,18 @@ def mkpaths(root: Path, *paths: str) -> None:
             pp.mkdir()
         else:
             pp.touch()
+
+
+def mkzarrnode(path: Path, node_type: str = "group", zarr_format: int = 3) -> None:
+    """Write just the metadata of a Zarr group or array, as far as dandi reads
+    it without zarr"""
+    path.mkdir(parents=True, exist_ok=True)
+    if zarr_format == 3:
+        metadata = {"zarr_format": 3, "node_type": node_type, "attributes": {}}
+        (path / "zarr.json").write_text(json.dumps(metadata))
+    else:
+        name = ".zgroup" if node_type == "group" else ".zarray"
+        (path / name).write_text(json.dumps({"zarr_format": 2}))
 
 
 @pytest.mark.ai_generated
