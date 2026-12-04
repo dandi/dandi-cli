@@ -646,7 +646,7 @@ def test_validate_zarr_deep_via_excluded_dotfiles(tmp_path: Path) -> None:
 
 @pytest.mark.ai_generated
 def test_asset_kind_predicates(tmp_path: Path) -> None:
-    """`is_nwb`, `is_bids` and `is_ome_zarr` tell what an asset is, whatever
+    """`is_nwb`, `is_bids` and `is_ome` tell what an asset is, whatever
     its class"""
     mkpaths(tmp_path, "sub-1/sub-1.nwb", "sub-1/sub-1.mp4")
     for name in ("sub-1/sub-1.nwb.zarr", "sub-1/sub-1.ome.zarr", "sub-1/sub-1.zarr"):
@@ -659,7 +659,7 @@ def test_asset_kind_predicates(tmp_path: Path) -> None:
     mkzarrnode(bids / "sub-1" / "micr" / "sub-1_sample-A_SPIM.ome.zarr")
     found = find_dandi_files(tmp_path, dandiset_path=tmp_path)
     assert {
-        df.path: (df.is_nwb, df.is_bids, df.is_ome_zarr)
+        df.path: (df.is_nwb, df.is_bids, df.is_ome)
         for df in found
         if isinstance(df, LocalAsset)
     } == {
