@@ -1,4 +1,3 @@
-import json
 from operator import attrgetter
 from pathlib import Path
 from typing import TypedDict
@@ -92,15 +91,3 @@ TWO_ARRAY_ZARR_LAYOUT: dict[str, TwoArrayZarrLayout] = {
         "root_meta": "zarr.json",
     },
 }
-
-
-def mkzarrnode(path: Path, node_type: str = "group", zarr_format: int = 3) -> None:
-    """Write just the metadata of a Zarr group or array, as far as dandi reads
-    it without zarr"""
-    path.mkdir(parents=True, exist_ok=True)
-    if zarr_format == 3:
-        metadata = {"zarr_format": 3, "node_type": node_type, "attributes": {}}
-        (path / "zarr.json").write_text(json.dumps(metadata))
-    else:
-        name = ".zgroup" if node_type == "group" else ".zarray"
-        (path / name).write_text(json.dumps({"zarr_format": 2}))
