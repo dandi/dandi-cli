@@ -13,7 +13,7 @@ from dandi.consts import (
     VIDEO_FILE_EXTENSIONS,
     ZARR_EXTENSIONS,
 )
-from dandi.exceptions import UnknownAssetError
+from dandi.exceptions import NWBDirectoryError, UnknownAssetError
 
 from .bases import DandiFile, GenericAsset, ImageAsset, LocalAsset, NWBAsset, VideoAsset
 from .bids import (
@@ -43,7 +43,13 @@ class DandiFileType(Enum):
             if path.suffix in ZARR_EXTENSIONS:
                 if is_empty_zarr(path):
                     raise UnknownAssetError("Empty directories cannot be Zarr assets")
+                # Including NWB files stored as Zarr (*.nwb.zarr)
                 return DandiFileType.ZARR
+            if path.suffix == ".nwb":
+                raise NWBDirectoryError(
+                    f"Directory has NWB file extension {path.suffix!r}; an NWB"
+                    " file stored as Zarr must be named *.nwb.zarr"
+                )
             raise UnknownAssetError(
                 f"Directory has unrecognized suffix {path.suffix!r}"
             )
@@ -89,6 +95,7 @@ class BIDSFileFactory(DandiFileFactory):
 
     CLASSES: ClassVar[Mapping[DandiFileType, type[BIDSAsset]]] = {
         DandiFileType.NWB: NWBBIDSAsset,
+        # Including NWB files stored as Zarr (ZarrAsset.is_nwb)
         DandiFileType.ZARR: ZarrBIDSAsset,
         DandiFileType.VIDEO: GenericBIDSAsset,
         DandiFileType.IMAGE: GenericBIDSAsset,
