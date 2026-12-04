@@ -199,9 +199,6 @@ IMAGE_FILE_EXTENSIONS = [".png", ".jpg", ".jpeg", ".gif"]
 
 ZARR_EXTENSIONS = [".ngff", ".zarr"]
 
-#: The suffix of (the directory of) an NWB file stored as Zarr
-NWB_ZARR_SUFFIX = ".nwb.zarr"
-
 #: Extensions (compared case-insensitively) of HDF5-based files (such as NWB),
 #: which `RemoteReadableAsset.open()` reads with remfile
 HDF5_FILE_EXTENSIONS = (".nwb", ".h5", ".hdf5")

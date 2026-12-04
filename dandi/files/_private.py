@@ -10,7 +10,6 @@ import weakref
 from dandi.consts import (
     BIDS_DATASET_DESCRIPTION,
     IMAGE_FILE_EXTENSIONS,
-    NWB_ZARR_SUFFIX,
     VIDEO_FILE_EXTENSIONS,
     ZARR_EXTENSIONS,
 )
@@ -49,7 +48,7 @@ class DandiFileType(Enum):
             if path.suffix == ".nwb":
                 raise NWBDirectoryError(
                     f"Directory has NWB file extension {path.suffix!r}; an NWB"
-                    f" file stored as Zarr must be named *{NWB_ZARR_SUFFIX}"
+                    " file stored as Zarr must be named *.nwb.zarr"
                 )
             raise UnknownAssetError(
                 f"Directory has unrecognized suffix {path.suffix!r}"

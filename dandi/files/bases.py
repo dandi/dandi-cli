@@ -250,9 +250,9 @@ class LocalAsset(DandiFile):
         return False
 
     @property
-    def is_ome_zarr(self) -> bool:
-        """Whether the asset is an OME-Zarr (a `ZarrAsset` named
-        :file:`*.ome.zarr`)"""
+    def is_ome(self) -> bool:
+        """Whether the asset is an OME file, stored as Zarr (a `ZarrAsset`
+        named :file:`*.ome.zarr`)"""
         return False
 
     @abstractmethod
@@ -597,7 +597,7 @@ class LocalFileAsset(LocalAsset):
 
 class NWBAsset(LocalFileAsset):
     """
-    Representation of a local NWB file
+    Representation of a local NWB file (HDF5) or folder (Zarr)
 
     Its methods take any `LocalAsset` which `is_nwb` as ``self``, so that
     assets of other classes, e.g. NWB files stored as Zarr, can use them.

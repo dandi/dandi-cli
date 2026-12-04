@@ -28,7 +28,7 @@ import uuid
 import ruamel.yaml
 
 from . import get_logger
-from .consts import NWB_ZARR_SUFFIX, dandi_layout_fields
+from .consts import dandi_layout_fields
 from .dandiset import Dandiset
 from .exceptions import OrganizeImpossibleError
 from .utils import (
@@ -227,8 +227,8 @@ def create_unique_filenames_from_metadata(
     for r in metadata:
         # extract File name extension and place them into the records
         # (r["path"] may be a Path)
-        if str(r["path"]).endswith(NWB_ZARR_SUFFIX):
-            r["extension"] = NWB_ZARR_SUFFIX
+        if str(r["path"]).endswith(".nwb.zarr"):
+            r["extension"] = ".nwb.zarr"
         else:
             r["extension"] = op.splitext(r["path"])[1]
         # since those might be used in dandi_path
@@ -801,14 +801,13 @@ def find_nwb_paths(paths: AnyPath | Sequence[AnyPath]) -> list[str]:
         if not op.isdir(path):
             if path.endswith(".nwb"):
                 found.append(path)
-        elif path.endswith(NWB_ZARR_SUFFIX):
+        elif path.endswith(".nwb.zarr"):
             found.append(path)
         else:
             lgr.warning(
                 "%s: ignoring directory named like an NWB file; an NWB file"
-                " stored as Zarr must be named *%s",
+                " stored as Zarr must be named *.nwb.zarr",
                 path,
-                NWB_ZARR_SUFFIX,
             )
 
     if isinstance(paths, (str, os.PathLike)):
@@ -1276,7 +1275,7 @@ def validate_organized_path(
         `ValidationResult` objects)
     """
     path = PurePosixPath(asset_path)
-    if path.suffix != ".nwb" and not path.name.endswith(NWB_ZARR_SUFFIX):
+    if path.suffix != ".nwb" and not path.name.endswith(".nwb.zarr"):
         return []
     errors = []
     if not re.fullmatch(ORGANIZED_FILENAME_REGEX, path.name):

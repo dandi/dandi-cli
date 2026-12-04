@@ -538,7 +538,7 @@ class ZarrBIDSAsset(ZarrAsset, BIDSAsset):
             # The dataStandard of the NWB metadata replaced the BIDS one
             self._add_bids_data_standard(metadata)
         metadata.encodingFormat = ZARR_MIME_TYPE
-        if self.is_ome_zarr:
+        if self.is_ome:
             _add_data_standard(metadata, StandardsType(**ome_ngff_standard))
         return metadata
 
