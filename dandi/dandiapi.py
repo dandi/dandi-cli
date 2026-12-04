@@ -69,6 +69,7 @@ from .exceptions import (
     HTTP404Error,
     NotFoundError,
     SchemaVersionError,
+    ZarrIngestionError,
 )
 from .keyring_utils import keyring_lookup, keyring_save
 from .misctypes import (
@@ -119,6 +120,9 @@ __all__ = [
 
 lgr = get_logger()
 
+#: Seconds between log messages while waiting for the server to ingest a Zarr
+ZARR_INGESTION_PROGRESS_INTERVAL = 300
+
 
 def set_asset_schema_key(metadata: dict[str, Any]) -> None:
     """
@@ -132,6 +136,21 @@ def set_asset_schema_key(metadata: dict[str, Any]) -> None:
     The metadata is modified in place.
     """
     metadata["schemaKey"] = "Asset"
+
+
+def _zarr_ingestion_deferred_until(zarr_data: dict[str, Any]) -> str | None:
+    """
+    Return the time until which the server deferred ingesting the Zarr described
+    by ``zarr_data`` (a ``GET /zarr/{zarr_id}/`` response), or `None`.
+    """
+    # Servers without dandi-archive#3018 lack the field and never defer
+    # ingestion; .get() can be replaced by indexing once all known instances
+    # deploy that feature.
+    if zarr_data["status"] == "Uploaded" and (
+        deferred_until := zarr_data.get("ingestion_deferred_until")
+    ):
+        return str(deferred_until)
+    return None
 
 
 class AssetType(Enum):
@@ -2097,6 +2116,10 @@ class BaseRemoteAsset(ABC, APIBase):
         try:
             digest = metadata["digest"][digest_type]
         except KeyError:
+            digest = None
+        if digest is None:
+            # The server reports a Zarr's checksum as null until it has
+            # ingested the Zarr
             raise NotFoundError(f"No {digest_type} digest found in metadata")
         assert isinstance(digest, str)
         return digest
@@ -2341,7 +2364,7 @@ class BaseRemoteZarrAsset(BaseRemoteAsset):
 
         If ``reingest`` is true, after performing the deletion, the client
         triggers a recalculation of the Zarr's checksum and waits for it to
-        complete.
+        complete, unless the server defers it (see `wait_for_ingestion()`).
         """
         # Don't bother checking that the entries are actually files or even
         # belong to this Zarr, as if they're not, the server will return an
@@ -2353,11 +2376,53 @@ class BaseRemoteZarrAsset(BaseRemoteAsset):
             )
         if reingest:
             self.client.post(f"/zarr/{self.zarr}/finalize/")
-            while True:
-                sleep(2)
-                r = self.client.get(f"/zarr/{self.zarr}/")
-                if r["status"] == "Complete":
-                    break
+            r = self.wait_for_ingestion()
+            if deferred_until := _zarr_ingestion_deferred_until(r):
+                lgr.info(
+                    "Server deferred ingesting Zarr %s, not before %s",
+                    self.zarr,
+                    deferred_until,
+                )
+
+    def wait_for_ingestion(self) -> dict[str, Any]:
+        """
+        .. versionadded:: 0.84.0
+
+        Poll the finalized Zarr until the server has ingested it or deferred its
+        ingestion, and return the last ``GET /zarr/{zarr_id}/`` response.
+
+        Raises `ZarrIngestionError` if the Zarr is modified meanwhile.
+        """
+        start = last_report = time()
+        while True:
+            sleep(2)
+            r: dict[str, Any] = self.client.get(f"/zarr/{self.zarr}/")
+            status = r["status"]
+            if status == "Complete":
+                if "ingestion_deferred_until" not in r:
+                    # See _zarr_ingestion_deferred_until() for when this can be
+                    # removed
+                    lgr.debug(
+                        "Server does not report deferred Zarr ingestion"
+                        " (dandi-archive#3018); assuming it never defers it"
+                    )
+                return r
+            if _zarr_ingestion_deferred_until(r) is not None:
+                return r
+            if status == "Pending":
+                raise ZarrIngestionError(
+                    f"Zarr {self.zarr} was modified while waiting for the"
+                    " server to ingest it"
+                )
+            if (now := time()) >= last_report + ZARR_INGESTION_PROGRESS_INTERVAL:
+                last_report = now
+                lgr.info(
+                    "Still waiting for the server to ingest Zarr %s (status: %s)"
+                    " after %d minutes",
+                    self.zarr,
+                    status,
+                    (now - start) // 60,
+                )
 
 
 class RemoteAsset(BaseRemoteAsset):
