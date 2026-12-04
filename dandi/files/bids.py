@@ -528,7 +528,7 @@ class ZarrBIDSAsset(ZarrAsset, BIDSAsset):
     ) -> BareAsset:
         metadata = self.get_bids_metadata(digest)
         metadata.encodingFormat = ZARR_MIME_TYPE
-        if self.is_ome_zarr:
+        if self.is_ome:
             _add_data_standard(metadata, StandardsType(**ome_ngff_standard))
         return metadata
 

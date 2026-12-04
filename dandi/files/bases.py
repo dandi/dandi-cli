@@ -250,9 +250,9 @@ class LocalAsset(DandiFile):
         return False
 
     @property
-    def is_ome_zarr(self) -> bool:
-        """Whether the asset is an OME-Zarr (a `ZarrAsset` named
-        :file:`*.ome.zarr`)"""
+    def is_ome(self) -> bool:
+        """Whether the asset is an OME file, stored as Zarr (a `ZarrAsset`
+        named :file:`*.ome.zarr`)"""
         return False
 
     @abstractmethod
