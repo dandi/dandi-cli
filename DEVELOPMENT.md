@@ -417,6 +417,80 @@ New markers must be registered in `pytest_configure()` in
 - `docs.yml` — Sphinx build
 - `release.yml` — automated release via `auto` (see below)
 
+### Development setups
+
+The `dandi-api` runs of `run-tests.yml` test against the
+`dandiarchive/dandiarchive-api` image from Docker Hub, i.e. dandi-archive's
+`master`.  A feature still in development on both sides -- a dandi-archive
+pull request, or a stack of them, and the dandi-cli pull request(s) with the
+client side -- cannot be tested that way before the dandi-archive side is
+merged.  For that, `run-tests.yml` has *development setups*: extra entries
+under `include:` of its test matrix, each with
+
+- `dev_setup` -- a name for the setup, which shows up in the name of the job;
+- `dandi_archive` -- what to merge into dandi-archive's `master` before
+  building the image from it (`dev/django-public.Dockerfile`), instead of
+  pulling the one from Docker Hub;
+- `dandi_cli` -- what to merge into the dandi-cli being tested (the pull
+  request's merge commit, or `master`).
+
+Both are space-separated lists of pull request numbers and/or branch names of
+the respective repository, merged in the order given by
+`.github/scripts/merge-refs.sh`; either may be left out (`dandi_archive:
+master` tests against dandi-archive's `master` built on the spot).  For
+example:
+
+```yaml
+- os: ubuntu-latest
+  python: '3.11'
+  mode: dandi-api
+  dev_setup: zarr-upload-urls
+  dandi_archive: '3018'
+  dandi_cli: '1997'
+- os: ubuntu-latest
+  python: '3.11'
+  mode: dandi-api
+  dev_setup: zarr-publishing
+  dandi_archive: '3018 3006'
+  dandi_cli: '1997 2007'
+```
+
+Here dandi-archive#3006 is stacked upon dandi-archive#3018, and so are their
+client sides, dandi-cli#2007 upon dandi-cli#1997.  There is a setup per level
+of the stacks, i.e. per state the two repositories will be in as the pull
+requests get merged, bottom first.  That is also how a pull request gets
+tested without the ones stacked upon it: give it a setup that does not list
+them.
+
+Such a run happens whenever the tests run (pull requests, pushes to `master`,
+nightly), so that each of the listed dandi-cli pull requests gets tested in
+combination with the others (merging a pull request into itself changes
+nothing), and so does any unrelated change.  Things to know:
+
+- Pull requests that do not merge cleanly with one another fail the run with
+  an error naming the conflicting files.  Resolve that in the pull requests,
+  e.g. by stacking one upon the other, like the ones above, or list a (draft)
+  pull request that merges them -- first, followed by the pull requests it
+  combines.  Rebase the upper one, or merge them into the combining one again,
+  when they move on in a way that conflicts with it.
+- A pull request merged into the default branch meanwhile gets a warning, and
+  what is based on it (stacked upon it, or combining it) still merges, even if
+  it was squashed.  One closed without merging is an error, and so is a list
+  with nothing but merged pull requests: update the setup (`dandi_archive:
+  master` until Docker Hub has the image of that dandi-archive, some 10
+  minutes after the merge), and remove it once all its pull requests are
+  merged, as the regular runs cover it from then on.  A pull request can make
+  that change to the setup itself, for it to take effect as it is merged.
+- A setup that breaks -- its pull requests move on -- fails that job for every
+  pull request and for `master`, whatever they change.
+- A setup's job runs code of the listed pull requests, so list only ones you
+  would run CI for.  Its coverage is not uploaded to Codecov.
+- To reproduce a setup locally, run `merge-refs.sh` in clones of both
+  repositories (it needs `gh`), build the image with
+  `docker build -t dandiarchive/dandiarchive-api -f dev/django-public.Dockerfile .`
+  in dandi-archive's, and run the tests with
+  `DANDI_TESTS_PULL_DOCKER_COMPOSE=0`.
+
 ## Environment variables
 
 - `DANDI_DEVEL` -- enables otherwise hidden command line options, such as
