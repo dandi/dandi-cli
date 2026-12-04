@@ -452,11 +452,11 @@ example:
   mode: dandi-api
   dev_setup: zarr-publishing
   dandi_archive: '3018 3006'
-  dandi_cli: '1997 2007'
+  dandi_cli: '1997 1988'
 ```
 
 Here dandi-archive#3006 is stacked upon dandi-archive#3018, and so are their
-client sides, dandi-cli#2007 upon dandi-cli#1997.  There is a setup per level
+client sides, dandi-cli#1988 upon dandi-cli#1997.  There is a setup per level
 of the stacks, i.e. per state the two repositories will be in as the pull
 requests get merged, bottom first.  That is also how a pull request gets
 tested without the ones stacked upon it: give it a setup that does not list
