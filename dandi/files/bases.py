@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 import re
 from threading import Lock
-from typing import IO, Any, ClassVar, Generic
+from typing import IO, Any, Generic
 from xml.etree.ElementTree import fromstring
 
 import dandischema
@@ -25,7 +25,6 @@ from pydantic_core import ErrorDetails
 import requests
 
 import dandi
-from dandi.consts import NWB_ZARR_SUFFIX
 from dandi.dandiapi import (
     RemoteAsset,
     RemoteDandiset,
@@ -233,18 +232,28 @@ class LocalAsset(DandiFile):
     #: (i.e., relative to the Dandiset's root)
     path: str
 
-    #: Whether the asset is part of a BIDS dataset
-    is_bids: ClassVar[bool] = False
-
     _DUMMY_DIGEST = DUMMY_DANDI_ETAG
+
+    # What the asset is, whatever its class: false unless a subclass says so
 
     @property
     def is_nwb(self) -> bool:
         """
-        Whether the asset is an NWB file, stored as HDF5 (:file:`*.nwb`) or as
-        Zarr (:file:`*.nwb.zarr`)
+        Whether the asset is an NWB file, stored as HDF5 (`NWBAsset`) or as
+        Zarr (a `ZarrAsset` named :file:`*.nwb.zarr`)
         """
-        return self.filepath.name.endswith((".nwb", NWB_ZARR_SUFFIX))
+        return False
+
+    @property
+    def is_bids(self) -> bool:
+        """Whether the asset is part of a BIDS dataset"""
+        return False
+
+    @property
+    def is_ome_zarr(self) -> bool:
+        """Whether the asset is an OME-Zarr (a `ZarrAsset` named
+        :file:`*.ome.zarr`)"""
+        return False
 
     @abstractmethod
     def get_digest(self) -> Digest:
@@ -593,6 +602,10 @@ class NWBAsset(LocalFileAsset):
     Its methods take any `LocalAsset` which `is_nwb` as ``self``, so that
     assets of other classes, e.g. NWB files stored as Zarr, can use them.
     """
+
+    @property
+    def is_nwb(self) -> bool:
+        return True
 
     def get_metadata(
         self: LocalAsset,

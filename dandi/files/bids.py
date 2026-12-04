@@ -7,7 +7,7 @@ from functools import cached_property
 import json
 from pathlib import Path
 from threading import Lock
-from typing import Any, ClassVar
+from typing import Any
 import weakref
 
 from dandischema.models import (
@@ -144,8 +144,6 @@ class BIDSDatasetDescriptionAsset(LocalFileAsset):
     perform operations on the dataset as a whole
     """
 
-    is_bids: ClassVar[bool] = True
-
     #: A list of all other assets in the dataset
     dataset_files: list[BIDSAsset] = field(default_factory=list)
 
@@ -172,6 +170,10 @@ class BIDSDatasetDescriptionAsset(LocalFileAsset):
     #: Threading lock needed in case multiple assets are validated in parallel
     #: during upload
     _lock: Lock = field(init=False, default_factory=Lock, repr=False, compare=False)
+
+    @property
+    def is_bids(self) -> bool:
+        return True
 
     @property
     def bids_root(self) -> Path:
@@ -391,14 +393,16 @@ class BIDSAsset(LocalFileAsset):
     Base class for non-:file:`dataset_description.json` assets in BIDS datasets
     """
 
-    is_bids: ClassVar[bool] = True
-
     #: A weak reference to the :file:`dataset_description.json` file for the
     #: containing dataset.
     #:
     #: Users are advised to use `bids_dataset_description` to access the
     #: :file:`dataset_description.json` file instead.
     bids_dataset_description_ref: weakref.ref[BIDSDatasetDescriptionAsset]
+
+    @property
+    def is_bids(self) -> bool:
+        return True
 
     @property
     def bids_dataset_description(self) -> BIDSDatasetDescriptionAsset:
