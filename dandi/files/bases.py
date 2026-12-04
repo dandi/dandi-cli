@@ -597,7 +597,7 @@ class LocalFileAsset(LocalAsset):
 
 class NWBAsset(LocalFileAsset):
     """
-    Representation of a local NWB file
+    Representation of a local NWB file (HDF5) or folder (Zarr)
 
     Its methods take any `LocalAsset` which `is_nwb` as ``self``, so that
     assets of other classes, e.g. NWB files stored as Zarr, can use them.
