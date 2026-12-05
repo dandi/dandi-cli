@@ -21,10 +21,11 @@ import os.path
 from pathlib import Path, PurePosixPath
 import posixpath
 import re
+import shutil
 from typing import NewType
 
 from . import get_logger
-from .consts import DandiInstance, dandiset_metadata_file
+from .consts import ZARR_EXTENSIONS, DandiInstance, dandiset_metadata_file
 from .dandiapi import DandiAPIClient, RemoteAsset, RemoteDandiset
 from .dandiarchive import DandisetURL, parse_dandi_url
 from .dandiset import Dandiset
@@ -425,6 +426,15 @@ class LocalizedMover(Mover):
         yield {self.status_field: "Moved"}
 
 
+def _is_local_folder(dandiset_path: Path, path: AssetPath) -> bool:
+    p = dandiset_path / path
+    return p.is_dir() and (p == dandiset_path or p.suffix not in ZARR_EXTENSIONS)
+
+
+def _is_zarr_directory(path: Path) -> bool:
+    return path.suffix in ZARR_EXTENSIONS and not path.is_symlink() and path.is_dir()
+
+
 @dataclass
 class LocalMover(LocalizedMover):
     """A `Mover` for moving only the assets in a local Dandiset"""
@@ -485,9 +495,10 @@ class LocalMover(LocalizedMover):
                 f"No asset at local path {path!r}. "
                 "Verify the path is correct and the file exists locally."
             )
-        if p.is_dir():
+        is_current_dir = p == self.dandiset_path / self.subpath
+        if is_current_dir or self.is_dir(rpath):
             if is_src:
-                if p == self.dandiset_path / self.subpath:
+                if is_current_dir:
                     raise ValueError(
                         "Cannot move current working directory. "
                         "Change to a different directory before moving this location."
@@ -512,8 +523,7 @@ class LocalMover(LocalizedMover):
 
     def is_dir(self, path: AssetPath) -> bool:
         """Returns true if the given path points to a directory"""
-        p = self.dandiset_path / path
-        return p.is_dir() and p.suffix not in (".ngff", ".zarr")
+        return _is_local_folder(self.dandiset_path, path)
 
     def is_file(self, path: AssetPath) -> bool:
         """Returns true if the given path points to an asset"""
@@ -521,8 +531,30 @@ class LocalMover(LocalizedMover):
         return (
             p.is_file()
             or p.is_symlink()
-            or (p.is_dir() and p.suffix in (".ngff", ".zarr"))
+            or (p.suffix in ZARR_EXTENSIONS and p != self.dandiset_path and p.is_dir())
         )
+
+    def compile_moves(
+        self, moves: dict[AssetPath, AssetPath], existing: MoveExisting
+    ) -> list[Movement]:
+        """Check that directory assets can be safely removed before overwriting them."""
+        motions = super().compile_moves(moves, existing)
+        for motion in motions:
+            target = self.dandiset_path / motion.dest
+            if motion.delete and _is_zarr_directory(target):
+                root = self.dandiset_path.resolve()
+                dest = target.resolve()
+                if dest == root or not dest.is_relative_to(root):
+                    raise ValueError(
+                        f"Cannot overwrite {motion.dest!r} because the destination"
+                        " must be inside the Dandiset"
+                    )
+                if (self.dandiset_path / motion.src).resolve().is_relative_to(dest):
+                    raise ValueError(
+                        f"Cannot move {motion.src!r} to {motion.dest!r}, as the"
+                        " destination contains the source"
+                    )
+        return motions
 
     def move(self, src: AssetPath, dest: AssetPath) -> None:
         """
@@ -555,8 +587,12 @@ class LocalMover(LocalizedMover):
     def delete(self, path: AssetPath) -> None:
         """Delete the asset at ``path``"""
         lgr.debug("Deleting local file %r", path)
+        target = self.dandiset_path / path
         try:
-            (self.dandiset_path / path).unlink()
+            if _is_zarr_directory(target):
+                shutil.rmtree(target)
+            else:
+                target.unlink()
         except Exception as e:
             lgr.error(
                 "Failed to delete local file %r: %s: %s", path, type(e).__name__, e
@@ -658,7 +694,7 @@ class RemoteMover(LocalizedMover):
             not needs_dir
             and not is_src
             and self.local_dandiset_path is not None
-            and (self.local_dandiset_path / rpath).is_dir()
+            and _is_local_folder(self.local_dandiset_path, rpath)
         ):
             # If the user does `move --work-on=both somepath somedir`, where
             # `somedir` exists locally but not remotely, treat `somedir` as a
