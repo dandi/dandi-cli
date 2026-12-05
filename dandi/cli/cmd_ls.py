@@ -49,8 +49,8 @@ by default; use --recursive to include nested directories.
 @click.option(
     "-f",
     "--format",
-    help="Choose the format/frontend for output. If 'auto', 'pyout' will be "
-    "used in case of multiple files, and 'yaml' for a single file.",
+    help="Choose the output format. 'auto' uses YAML for URLs and a single "
+    "non-recursive path. Otherwise it uses pyout.",
     type=click.Choice(["auto", "pyout", "json", "json_pp", "json_lines", "yaml"]),
     default="auto",
 )

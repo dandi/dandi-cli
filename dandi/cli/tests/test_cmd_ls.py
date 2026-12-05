@@ -67,6 +67,8 @@ def test_ls_local_directory(simple1_nwb: Path, tmp_path: Path) -> None:
     nested.mkdir()
     nested_file = nested / "nested.nwb"
     nested_file.write_bytes(simple1_nwb.read_bytes())
+    (directory / ".hidden.nwb").write_bytes(simple1_nwb.read_bytes())
+    (directory / "not-a-file.nwb").mkdir()
 
     runner = CliRunner()
     for options, expected in (([], {direct}), (["-r"], {direct, nested_file})):
@@ -75,6 +77,9 @@ def test_ls_local_directory(simple1_nwb: Path, tmp_path: Path) -> None:
         records = json.loads(result.stdout)
         assert {Path(record["path"]) for record in records} == expected
         assert all(record["nwb_version"].startswith("2.") for record in records)
+    result = runner.invoke(ls, [str(directory)])
+    assert result.exit_code == 0, result.output
+    assert [Path(record["path"]) for record in yaml_load(result.stdout, "safe")] == [direct]
 
 
 def test_ls_nwb_file(simple2_nwb: Path) -> None:
