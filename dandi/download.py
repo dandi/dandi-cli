@@ -21,7 +21,7 @@ import inspect
 import json
 import os
 import os.path as op
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import random
 from shutil import rmtree
 import sys
@@ -356,6 +356,16 @@ class Downloader:
                 path = self.url.get_asset_download_path(
                     asset, preserve_tree=self.preserve_tree
                 )
+                if _leaves_directory(path):
+                    # The asset path comes from the server, which must not
+                    # make us write outside of the output directory
+                    yield {
+                        "path": asset.path,
+                        "status": "error",
+                        "message": f"Refusing to download asset {asset.path!r}:"
+                        " its path leads outside of the output directory",
+                    }
+                    continue
                 self.asset_download_paths.add(path)
                 download_path = Path(self.output_path, path)
                 path = str(self.output_prefix / path)
@@ -494,6 +504,17 @@ def _download_generator_guard(path: str, generator: Iterator[dict]) -> Iterator[
             "status": "error",
             "message": str(exc.__class__.__name__),
         }
+
+
+def _leaves_directory(path: str) -> bool:
+    """
+    Whether the relative path ``path``, joined to a directory, points outside
+    of it: it is absolute, has a drive, or has a ``..`` component.  ``path`` is
+    parsed as a Windows path, which splits on backslashes too, so that a path
+    leaving the directory only on Windows is refused on every OS.
+    """
+    p = PureWindowsPath(path)
+    return bool(p.anchor) or ".." in p.parts
 
 
 class ItemsSummary:
