@@ -57,6 +57,26 @@ def test_smoke(
         assert metadata[f] == simple1_nwb_metadata[f]
 
 
+@pytest.mark.ai_generated
+def test_ls_local_directory(simple1_nwb: Path, tmp_path: Path) -> None:
+    directory = tmp_path / "sub-01"
+    directory.mkdir()
+    direct = directory / "direct.nwb"
+    direct.write_bytes(simple1_nwb.read_bytes())
+    nested = directory / "nested"
+    nested.mkdir()
+    nested_file = nested / "nested.nwb"
+    nested_file.write_bytes(simple1_nwb.read_bytes())
+
+    runner = CliRunner()
+    for options, expected in (([], {direct}), (["-r"], {direct, nested_file})):
+        result = runner.invoke(ls, ["-f", "json", *options, str(directory)])
+        assert result.exit_code == 0, result.output
+        records = json.loads(result.stdout)
+        assert {Path(record["path"]) for record in records} == expected
+        assert all(record["nwb_version"].startswith("2.") for record in records)
+
+
 def test_ls_nwb_file(simple2_nwb: Path) -> None:
     bids_file_path = simple2_nwb / "simple2.nwb"
     r = CliRunner().invoke(ls, ["-f", "yaml", str(bids_file_path)])

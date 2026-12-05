@@ -7,7 +7,7 @@ from dandischema import models
 
 from .base import devel_option, lgr, map_to_click_exceptions
 from .formatter import JSONFormatter, JSONLinesFormatter, PYOUTFormatter, YAMLFormatter
-from ..consts import ZARR_EXTENSIONS, metadata_all_fields
+from ..consts import ZARR_EXTENSIONS, dandiset_metadata_file, metadata_all_fields
 from ..dandiapi import BaseRemoteZarrAsset
 from ..dandiarchive import (
     AssetZarrEntryURL,
@@ -30,7 +30,8 @@ from ..utils import find_files, is_url
 List .nwb files and dandisets metadata.
 
 The arguments may be either resource identifiers or paths to local
-files/directories.
+files/directories. For an ordinary local directory, list its direct .nwb files
+by default; use --recursive to include nested directories.
 
 \b
 {_dandi_url_parser.resource_identifier_primer}
@@ -160,11 +161,24 @@ def ls(
                                         "path": f"{a.path}/{entry}",
                                         "size": entry.size,
                                     }
-            else:
-                # For now we support only individual files
-                yield path
+            elif op.isdir(path) and not op.normpath(path).endswith(tuple(ZARR_EXTENSIONS)):
+                if op.lexists(op.join(path, dandiset_metadata_file)):
+                    yield path
+                    if not recursive:
+                        continue
                 if recursive:
                     yield from find_files(r"\.nwb\Z", path)
+                else:
+                    with os.scandir(path) as entries:
+                        yield from sorted(
+                            entry.path
+                            for entry in entries
+                            if entry.name.endswith(".nwb")
+                            and not entry.name.startswith(".")
+                            and entry.is_file()
+                        )
+            else:
+                yield path
 
     if format == "auto":
         format = "yaml" if any(urls) or (len(paths) == 1 and not recursive) else "pyout"
