@@ -405,13 +405,13 @@ New markers must be registered in `pytest_configure()` in
 - `filterwarnings = error` with specific ignores for known third-party warnings.
   Users get warnings as warnings, though, and so do test runs without our
   `tox.ini`, e.g. `pytest --pyargs dandi` in dandi-schema's test-dandi-cli
-  workflow.  Code must therefore not behave differently when a warning is an
-  error, e.g. by catching the exception that a warning raises only then:
-  zarr-python 3, for one, warns where one might expect it to raise.  The
-  `default-warnings` job of `run-tests.yml` runs the tests with `-W default`,
-  which takes precedence over `filterwarnings`, to catch that; a test can also
-  validate under both filters, as `validation_ids()` in
-  `dandi/tests/test_files.py` lets it.
+  workflow.  Code should therefore not behave differently when a warning is an
+  error, as it does when it catches an exception that a warning raises only
+  then; zarr-python 3, for one, warns of what one might expect it to raise
+  for.  The `default-warnings` job of `run-tests.yml` runs the tests with
+  `-W default`, which takes precedence over `filterwarnings`, so that no
+  warning is an error; a test can also validate both ways, as
+  `validation_ids()` in `dandi/tests/test_files.py` does.
 
 ## CI/CD
 

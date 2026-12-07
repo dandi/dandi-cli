@@ -433,14 +433,22 @@ def _is_empty_group(root: LocalZarrEntry) -> bool:
     (e.g. an arbitrary ``a/b/c/...`` tree, or an array whose metadata is
     unreadable, such as an unfetched git-annex symlink), so that
     ``dandi_zarr.empty_group`` is not reported on top of whatever else is
-    wrong.  What is not uploaded (`exclude_from_zarr`, empty directories) is
-    not content.  The file tree is listed rather than asking zarr-python for
-    the group's members (``len(group)``): zarr-python 3 skips a member it
-    does not recognize with a `ZarrUserWarning`, so the answer would depend
-    on the warnings filter in effect -- under ``filterwarnings = error``, as
-    in our tests, it raises instead.
+    wrong.  What is not uploaded (`exclude_from_zarr`, directories without
+    files) is not content.  The file tree is listed rather than asking
+    zarr-python for the group's members (``len(group)``): zarr-python 3 skips
+    a member it does not recognize with a `ZarrUserWarning`, so the answer
+    would depend on the warnings filter in effect -- under ``filterwarnings =
+    error``, as in our tests, it raises instead.
     """
-    return all(e.name in GROUP_METADATA_FILES for e in root.iterdir())
+    return not any(
+        e.name not in GROUP_METADATA_FILES and (not e.is_dir() or _has_files(e))
+        for e in root.iterdir()
+    )
+
+
+def _has_files(directory: LocalZarrEntry) -> bool:
+    """Whether a directory in a Zarr file tree holds any file to upload"""
+    return any(not e.is_dir() or _has_files(e) for e in directory.iterdir())
 
 
 def _is_zarr_array_dir(path: Path) -> bool:
@@ -739,7 +747,6 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
                 # cannot parse some V2 array metadata written by zarr-python
                 # 2.x, such as object arrays with a fill value of 0 or the
                 # `json2` codec, both found in NWB files written by hdmf-zarr.
-                # `_is_empty_group` already tolerates such members.
                 data = zarr.open(str(self.filepath), mode="r", use_consolidated=False)
             except Exception as e:
                 if devel_debug:

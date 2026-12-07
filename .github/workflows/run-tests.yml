@@ -83,9 +83,9 @@ jobs:
           - os: ubuntu-latest
             python: 3.14
             mode: dev-deps
-          # Warnings as Python reports them by default, not as errors as
-          # tox.ini has them: as users get them, and wherever dandi's tests
-          # run without our tox.ini (e.g. dandi-schema's test-dandi-cli)
+          # No warning made an error, unlike in tox.ini: as users run dandi,
+          # and as its tests run without our tox.ini, e.g. on Python 3.11 in
+          # dandi-schema's test-dandi-cli
           - os: ubuntu-latest
             python: '3.11'
             mode: default-warnings
