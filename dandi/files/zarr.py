@@ -424,22 +424,23 @@ def _validate_zarr2_metadata(
 GROUP_METADATA_FILES = frozenset({".zgroup", ".zattrs", ".zmetadata", "zarr.json"})
 
 
-def _is_empty_group(path: Path) -> bool:
+def _is_empty_group(root: LocalZarrEntry) -> bool:
     """
-    Return whether the Zarr group stored at ``path`` holds nothing but its own
-    metadata.
+    Return whether the Zarr group whose file tree is rooted at ``root`` holds
+    nothing that would be uploaded but its own metadata.
 
     Anything else counts as content, even if it is not a valid Zarr member
     (e.g. an arbitrary ``a/b/c/...`` tree, or an array whose metadata is
     unreadable, such as an unfetched git-annex symlink), so that
     ``dandi_zarr.empty_group`` is not reported on top of whatever else is
-    wrong.  The directory is listed rather than asking zarr-python for the
-    group's members (``len(group)``): zarr-python 3 skips a member it does not
-    recognize with a `ZarrUserWarning`, so the answer would depend on the
-    warnings filter in effect -- under ``filterwarnings = error``, as in our
-    tests, it raises instead.
+    wrong.  What is not uploaded (`exclude_from_zarr`, empty directories) is
+    not content.  The file tree is listed rather than asking zarr-python for
+    the group's members (``len(group)``): zarr-python 3 skips a member it
+    does not recognize with a `ZarrUserWarning`, so the answer would depend
+    on the warnings filter in effect -- under ``filterwarnings = error``, as
+    in our tests, it raises instead.
     """
-    return all(p.name in GROUP_METADATA_FILES for p in path.iterdir())
+    return all(e.name in GROUP_METADATA_FILES for e in root.iterdir())
 
 
 def _is_zarr_array_dir(path: Path) -> bool:
@@ -760,7 +761,7 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
                     )
                 )
                 data = None
-            if isinstance(data, zarr.Group) and _is_empty_group(self.filepath):
+            if isinstance(data, zarr.Group) and _is_empty_group(self.filetree):
                 errors.append(
                     ValidationResult(
                         origin=ORIGIN_VALIDATION_DANDI_ZARR,
