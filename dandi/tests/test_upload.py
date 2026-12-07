@@ -920,6 +920,45 @@ def test_upload_zarr_lost_entry(
 
 
 @pytest.mark.ai_generated
+@pytest.mark.parametrize("deferred", [False, True], ids=["ingested", "deferred"])
+def test_upload_zarr_unresolvable_checksum_mismatch(
+    mocker: MockerFixture, new_dandiset: SampleDandiset, deferred: bool
+) -> None:
+    """
+    If the checksum of the Zarr, from the server or, while the server defers
+    ingesting it, from its file listing, does not match the local one although
+    no entry differs, uploading again cannot fix it, and the upload fails
+    rather than reporting the Zarr as identical.
+    """
+    zarr.save(new_dandiset.dspath / "test.zarr", np.arange(100))
+    original_wait = RemoteZarrAsset.wait_for_ingestion
+
+    def wait_for_ingestion(self: RemoteZarrAsset) -> dict[str, Any]:
+        # Whatever the server did, fake that it deferred ingestion, or not
+        if deferred:
+            return {
+                **original_wait(self),
+                "status": "Uploaded",
+                "checksum": None,
+                "ingestion_deferred_until": "2026-11-18T13:00:00Z",
+            }
+        return {**original_wait(self), "status": "Complete", "checksum": "bogus"}
+
+    mocker.patch.object(RemoteZarrAsset, "wait_for_ingestion", wait_for_ingestion)
+    listing_checksum = mocker.patch.object(
+        zarr_files, "_remote_zarr_checksum", return_value="bogus"
+    )
+    events = _spy_zarr_iter_upload(mocker)
+
+    with pytest.raises(RuntimeError, match="Unresolvable Zarr checksum mismatch"):
+        new_dandiset.upload()
+
+    # The checksum came from the file listing only if ingestion was deferred
+    assert listing_checksum.call_count == int(deferred)
+    assert [e["status"] for e in events].count("Checksum mismatch") == 1
+
+
+@pytest.mark.ai_generated
 def test_upload_zarr_deferred_ingestion_faked(
     caplog: pytest.LogCaptureFixture,
     mocker: MockerFixture,
