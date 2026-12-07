@@ -84,7 +84,7 @@ def mkzarrnode(path: Path, node_type: str = "group", zarr_format: int = 3) -> No
 def validation_ids(path: Path, default_warnings: bool) -> list[str]:
     """
     The IDs of the validation results for the file at ``path``, validated with
-    the warnings filter as configured (all warnings errors under our
+    the warnings filter as configured (warnings errors, as under our
     ``tox.ini``) or, if ``default_warnings``, with no warning made an error,
     as where users run dandi or its tests are run without our ``tox.ini``
     """

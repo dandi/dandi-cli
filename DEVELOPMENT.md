@@ -407,8 +407,8 @@ New markers must be registered in `pytest_configure()` in
   `tox.ini`, e.g. `pytest --pyargs dandi` in dandi-schema's test-dandi-cli
   workflow.  Code should therefore not behave differently when a warning is an
   error, as it does when it catches an exception that a warning raises only
-  then; zarr-python 3, for one, warns of what one might expect it to raise
-  for.  The `default-warnings` job of `run-tests.yml` runs the tests with
+  then; zarr-python 3, for one, warns where one might expect an exception.
+  The `default-warnings` job of `run-tests.yml` runs the tests with
   `-W default`, which takes precedence over `filterwarnings`, so that no
   warning is an error; a test can also validate both ways, as
   `validation_ids()` in `dandi/tests/test_files.py` does.
