@@ -920,19 +920,21 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
         a = RemoteAsset.from_data(dandiset, r)
         assert isinstance(a, RemoteZarrAsset)
 
-        def replace_published_zarr() -> RemoteZarrAsset | None:
+        def replace_published_zarr() -> Generator[dict, None, bool]:
             """
             If the Zarr about to be modified is published, mint a new Zarr
-            with the same name, point the asset at it, and return the updated
-            asset.  Return `None` if the Zarr can be modified in place.
+            with the same name, point the asset at it, report that, and
+            return true.  Return false if the Zarr can be modified in place.
+            Only the first call checks.  In patch mode, a published Zarr is an
+            `UploadError`.
             """
-            nonlocal zarr_id, reusing_zarr
+            nonlocal a, zarr_id, reusing_zarr
             if not reusing_zarr:
                 # Freshly minted, or found unpublished by mkzarr()
-                return None
+                return False
             reusing_zarr = False
             if not _is_published_zarr(client, zarr_id):
-                return None
+                return False
             if zarr_mode == "patch":
                 raise UploadError(
                     f"{asset_path}: Zarr {zarr_id} is published and can no"
@@ -947,12 +949,16 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
                 zarr_id,
             )
             zarr_id = mkzarr()
-            new_asset = RemoteAsset.from_data(
+            a = RemoteAsset.from_data(
                 dandiset,
                 client.put(a.api_path, json={"metadata": metadata, "zarr_id": zarr_id}),
             )
-            assert isinstance(new_asset, RemoteZarrAsset)
-            return new_asset
+            assert isinstance(a, RemoteZarrAsset)
+            yield {
+                "status": "producing asset",
+                "message": "remote Zarr is published; uploading as new",
+            }
+            return True
 
         mismatched = True
         first_run = True
@@ -1123,12 +1129,7 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
                     mismatched = yield from ingest(finalize=True)
                     first_run = False
                     continue
-                if (new_asset := replace_published_zarr()) is not None:
-                    a = new_asset
-                    yield {
-                        "status": "producing asset",
-                        "message": "remote Zarr is published; uploading as new",
-                    }
+                if (yield from replace_published_zarr()):
                     # Start over, now against the new, empty Zarr
                     continue
                 bytes_add = sum(e.size for e in to_upload.fresh_entries)
@@ -1154,8 +1155,7 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
                         status="deleting conflicting remote files",
                     )
             else:
-                if (new_asset := replace_published_zarr()) is not None:
-                    a = new_asset
+                yield from replace_published_zarr()
                 yield {"status": "traversing local Zarr"}
                 for local_entry in self.iterfiles():
                     total_size += local_entry.size
