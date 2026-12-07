@@ -439,6 +439,19 @@ def _is_empty_group(group: Any) -> bool:
         return False
 
 
+def _is_zarr_array_dir(path: Path) -> bool:
+    """Whether the directory ``path`` holds a Zarr (v2 or v3) array"""
+    if (path / ".zarray").is_file():
+        return True
+    try:
+        with (path / "zarr.json").open(encoding="utf-8") as fp:
+            metadata = json.load(fp)
+    except (OSError, ValueError):
+        # No (valid) Zarr v3 metadata, which validation reports otherwise
+        return False
+    return isinstance(metadata, dict) and metadata.get("node_type") == "array"
+
+
 @dataclass
 class LocalZarrEntry(BasePath):
     """A file or directory within a `ZarrAsset`"""
@@ -762,9 +775,33 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
         )
 
     def _is_too_deep(self) -> bool:
-        for e in self.iterfiles():
-            if len(e.parts) >= MAX_ZARR_DEPTH + 1:
+        """
+        Whether a file in the Zarr is more than `MAX_ZARR_DEPTH` directories
+        deep, counting all chunks of an array as files directly in its
+        directory
+
+        The chunk keys of an array span as many directories as it has
+        dimensions (plus one, ``c``) with Zarr v3's default encoding (e.g.
+        ``data/c/1/0``), or with ``"/"`` as dimension separator in Zarr v2,
+        and so do not tell how deep the Zarr hierarchy is.  Hence the depth of
+        an array's chunks is not counted, and arrays are not even listed
+        (which spares listing their chunks).
+        """
+        dirs = [self.filetree]
+        while dirs:
+            d = dirs.pop()
+            # A file in d has len(d.parts) + 1 parts
+            too_deep = len(d.parts) >= MAX_ZARR_DEPTH
+            if _is_zarr_array_dir(d.filepath):
+                # Holds its metadata file, and its chunks count as files in it
+                if too_deep:
+                    return True
+                continue
+            entries = list(d.iterdir())
+            subdirs = [e for e in entries if e.is_dir()]
+            if too_deep and len(subdirs) < len(entries):
                 return True
+            dirs.extend(subdirs)
         return False
 
     def iter_upload(

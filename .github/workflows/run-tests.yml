@@ -60,33 +60,19 @@ jobs:
             instance_name: EMBER-DANDI
             instance_identifier: 'RRID:SCR_026700'
             doi_prefix: '10.82754'
-          # Development setups: the dandi-api tests against unreleased work
-          # in progress, possibly spanning several pull requests, in addition
-          # to those above against dandi-archive's master from Docker Hub.
-          # `dandi_archive` and `dandi_cli` list pull request numbers and/or
-          # branch names, which .github/scripts/merge-refs.sh merges, in
-          # order, into dandi-archive's master (to build the image of the
-          # archive from) and into the dandi-cli being tested.  See
-          # "Development setups" in DEVELOPMENT.md.
-          # Publishing of Dandisets with Zarrs is developed as two stacks:
-          # dandi-archive#3018 (track Zarr upload URLs, defer ingestion) with
-          # its client side dandi-cli#1997, and upon them dandi-archive#3006
-          # (published Zarrs are immutable) with dandi-cli#2007 (#1988
-          # rebased onto #1997).  One setup per level of the stacks, i.e. per
-          # state the two repositories are to be in as those get merged: the
-          # first is also where #1997 gets tested without #2007.
+          # Development setups: see "Development setups" in DEVELOPMENT.md
           - os: ubuntu-latest
             python: '3.11'
             mode: dandi-api
             dev_setup: zarr-upload-urls
-            dandi_archive: '3018'
-            dandi_cli: '1997'
+            dandi_archive: '3018'       # Track zarr upload URLs
+            dandi_cli: '1997'           # Add deferred ingestion handling for zarrs
           - os: ubuntu-latest
             python: '3.11'
             mode: dandi-api
             dev_setup: zarr-publishing
-            dandi_archive: '3018 3006'
-            dandi_cli: '1997 2007'
+            dandi_archive: '3018 3006'  # + Allow publishing dandisets which contain zarrs
+            dandi_cli: '1997 1988'      # + Upload changes to a published Zarr as a new Zarr
           - os: ubuntu-latest
             python: 3.14
             mode: obolibrary-only
