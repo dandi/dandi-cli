@@ -1658,8 +1658,14 @@ def test_upload_modified_published_zarr(
 
 
 @pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "remote_empty", [False, True], ids=["remote-files", "remote-empty"]
+)
 def test_upload_modified_zarr_reported_published(
-    mocker: MockerFixture, tmp_path: Path, zarr_dandiset: SampleDandiset
+    mocker: MockerFixture,
+    tmp_path: Path,
+    zarr_dandiset: SampleDandiset,
+    remote_empty: bool,
 ) -> None:
     """
     Exercise the handling of a published Zarr on any server, including those
@@ -1667,7 +1673,8 @@ def test_upload_modified_zarr_reported_published(
     that the Zarr of the asset is published.  Such a server still considers
     the Zarr unpublished, so it is what the lookup by name finds and reuses
     when "minting" the new Zarr; with a server which does support the feature
-    see `test_upload_modified_published_zarr`.
+    see `test_upload_modified_published_zarr`.  A published Zarr without
+    files, with which there is nothing to compare, is replaced all the same.
     """
     asset = zarr_dandiset.dandiset.get_asset_by_path("sample.zarr")
     assert isinstance(asset, RemoteZarrAsset)
@@ -1681,6 +1688,9 @@ def test_upload_modified_zarr_reported_published(
     is_published.assert_not_called()
 
     # Something to change: a new Zarr is requested, once, and uploaded in full
+    if remote_empty:
+        # Also when there are no remote files to compare the local ones with
+        asset.rmfiles(list(asset.iterfiles()))
     post = mocker.spy(RESTFullAPIClient, "post")
     rmtree(zarr_dandiset.dspath / "sample.zarr")
     zarr.save(zarr_dandiset.dspath / "sample.zarr", np.eye(5))
@@ -1690,6 +1700,7 @@ def test_upload_modified_zarr_reported_published(
     assert [c.args[1] for c in post.call_args_list if c.args[1] == "/zarr/"] == [
         "/zarr/"
     ]
+    assert ({"status": "comparing against remote Zarr"} in events) is not remote_empty
     assert {
         "status": "producing asset",
         "message": "remote Zarr is published; uploading as new",
