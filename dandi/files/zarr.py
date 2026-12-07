@@ -17,7 +17,7 @@ from pathlib import Path
 import random
 import sys
 from time import sleep
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, NoReturn, Optional
 import urllib.parse
 
 if TYPE_CHECKING:
@@ -1094,6 +1094,11 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
                     len(old_zarr_entries) if zarr_mode == "full" else 0
                 )
                 if n_add == 0 and n_modify == 0 and n_delete == 0:
+                    if not first_run:
+                        # The previous pass ended in a checksum mismatch, yet
+                        # no entry differs, so another pass would not change
+                        # anything either
+                        _raise_unresolvable_checksum_mismatch(asset_path)
                     zarr_info = client.get(f"/zarr/{zarr_id}/")
                     status = zarr_info["status"]
                     deferred_until = _zarr_ingestion_deferred_until(zarr_info)
@@ -1301,12 +1306,7 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
             if changed:
                 mismatched = yield from ingest(finalize=True)
             elif mismatched and not first_run:
-                lgr.error(
-                    "%s: Previous upload loop resulted in checksum mismatch,"
-                    " and no discrepancies between local and remote Zarr were found",
-                    asset_path,
-                )
-                raise RuntimeError("Unresolvable Zarr checksum mismatch")
+                _raise_unresolvable_checksum_mismatch(asset_path)
             else:
                 mismatched = False
                 lgr.info("%s: No changes made to Zarr", asset_path)
@@ -1344,6 +1344,19 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
             if deferral is not None:
                 done["message"] = deferral
             yield done
+
+
+def _raise_unresolvable_checksum_mismatch(asset_path: str) -> NoReturn:
+    """
+    Fail an upload pass with nothing left to upload or delete, although the
+    previous pass ended in a checksum mismatch.
+    """
+    lgr.error(
+        "%s: Previous upload loop resulted in checksum mismatch,"
+        " and no discrepancies between local and remote Zarr were found",
+        asset_path,
+    )
+    raise RuntimeError("Unresolvable Zarr checksum mismatch")
 
 
 def _remote_zarr_checksum(asset: RemoteZarrAsset) -> str:
