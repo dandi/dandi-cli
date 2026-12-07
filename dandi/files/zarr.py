@@ -420,23 +420,26 @@ def _validate_zarr2_metadata(
     ]
 
 
-def _is_empty_group(group: Any) -> bool:
-    """
-    Return whether a `zarr.Group` has no child arrays or groups.
+#: The files of a Zarr group's own metadata, which do not make it non-empty
+GROUP_METADATA_FILES = frozenset({".zgroup", ".zattrs", ".zmetadata", "zarr.json"})
 
-    In zarr-python 2.x ``bool(group)`` / ``len(group)`` is a cheap check, but in
-    zarr-python 3.x both eagerly iterate the group's members, which raises if
-    the underlying directory contains non-Zarr files (e.g. an arbitrary
-    ``a/b/c/...`` tree) or arrays with metadata that the new library can't
-    parse (e.g. legacy ``>u1`` dtypes). Treat any such failure as "not empty"
-    — there is *some* content there, even if it's not a valid Zarr member —
-    so we don't spuriously report ``dandi_zarr.empty_group``.
+
+def _is_empty_group(path: Path) -> bool:
     """
-    try:
-        return len(group) == 0
-    except Exception as exc:
-        lgr.debug("Could not determine emptiness of Zarr group %r: %s", group, exc)
-        return False
+    Return whether the Zarr group stored at ``path`` holds nothing but its own
+    metadata.
+
+    Anything else counts as content, even if it is not a valid Zarr member
+    (e.g. an arbitrary ``a/b/c/...`` tree, or an array whose metadata is
+    unreadable, such as an unfetched git-annex symlink), so that
+    ``dandi_zarr.empty_group`` is not reported on top of whatever else is
+    wrong.  The directory is listed rather than asking zarr-python for the
+    group's members (``len(group)``): zarr-python 3 skips a member it does not
+    recognize with a `ZarrUserWarning`, so the answer would depend on the
+    warnings filter in effect -- under ``filterwarnings = error``, as in our
+    tests, it raises instead.
+    """
+    return all(p.name in GROUP_METADATA_FILES for p in path.iterdir())
 
 
 def _is_zarr_array_dir(path: Path) -> bool:
@@ -757,7 +760,7 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
                     )
                 )
                 data = None
-            if isinstance(data, zarr.Group) and _is_empty_group(data):
+            if isinstance(data, zarr.Group) and _is_empty_group(self.filepath):
                 errors.append(
                     ValidationResult(
                         origin=ORIGIN_VALIDATION_DANDI_ZARR,
