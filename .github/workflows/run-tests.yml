@@ -65,14 +65,13 @@ jobs:
             python: '3.11'
             mode: dandi-api
             dev_setup: zarr-upload-urls
-            dandi_archive: '3018'       # Track zarr upload URLs
-            dandi_cli: '1997'           # Add deferred ingestion handling for zarrs
+            dandi_archive: '3018'       # Track zarr upload URLS
           - os: ubuntu-latest
             python: '3.11'
             mode: dandi-api
             dev_setup: zarr-publishing
             dandi_archive: '3018 3006'  # + Allow publishing dandisets which contain zarrs
-            dandi_cli: '1997 1988'      # + Upload changes to a published Zarr as a new Zarr
+            dandi_cli: '1988'           # Upload changes to a published Zarr as a new Zarr
           - os: ubuntu-latest
             python: 3.14
             mode: obolibrary-only
