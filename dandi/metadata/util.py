@@ -398,7 +398,9 @@ class SpeciesRecord:
         are only consulted if no record matched on `name` or `prefix`.
     prefix : str or None
         If not `None`, a lower-cased prefix such that any value starting with
-        it identifies this species, e.g. ``"mus"`` for *Mus musculus*.
+        it as a whole word identifies this species, e.g. ``"mus"`` for
+        *Mus musculus*, which matches ``"Mus musculus"`` but not
+        ``"Mustela putorius furo"``.
     taxon_id : str
         The numeric NCBITaxon identifier, e.g. ``"10090"``.  The `uri` is
         derived from it so a record cannot carry a PURL that `extract_species`
@@ -477,7 +479,12 @@ class SpeciesRecord:
         value = value.strip().lower()
         return (
             value == self.name.lower()
-            or (self.prefix is not None and value.startswith(self.prefix))
+            or (
+                self.prefix is not None
+                # A letter after the prefix means another word, such as the
+                # genus "Mustela" after the "mus" of "Mus".
+                and re.match(rf"{re.escape(self.prefix)}(?![a-z])", value) is not None
+            )
             or value == self.scientific_name.lower()
             or value == self.genbank_common_name.lower()
         )
@@ -569,6 +576,12 @@ species_map = [
         None,
         "30207",
         "Polistes fuscatus - Common paper wasp",
+    ),
+    SpeciesRecord(
+        ("ferret", "mustela furo"),
+        None,
+        "9669",
+        "Mustela putorius furo - Domestic ferret",
     ),
 ]
 

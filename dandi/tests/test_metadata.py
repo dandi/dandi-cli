@@ -1114,6 +1114,36 @@ def test_species_rat(species: str) -> None:
 
 
 @pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "species",
+    [
+        # as in the Zhang lab's ferret hyperscanning NWB files on EMBER
+        "http://purl.obolibrary.org/obo/NCBITaxon_9669",
+        "https://purl.obolibrary.org/obo/NCBITaxon_9669",
+        "Mustela putorius furo",
+        "Mustela furo",
+        "ferret",
+        "Ferret",
+        "domestic ferret",
+        "Mustela putorius furo - Domestic ferret",
+    ],
+)
+def test_species_ferret(monkeypatch: pytest.MonkeyPatch, species: str) -> None:
+    def fail(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("species_map entries must not need a lookup")
+
+    monkeypatch.setattr("dandi.metadata.util.parse_purlobourl", fail)
+    species_rec = extract_species({"species": species})
+    assert species_rec
+    assert species_rec.model_dump(mode="json", exclude_none=True) == {
+        "identifier": "http://purl.obolibrary.org/obo/NCBITaxon_9669",
+        "schemaKey": "SpeciesType",
+        # not House mouse, despite the "mus" prefix of Mus musculus
+        "name": "Mustela putorius furo - Domestic ferret",
+    }
+
+
+@pytest.mark.ai_generated
 def test_species_unknown_iri_lookup_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     # An NCBITaxon IRI not in species_map whose label cannot be looked up
     # still gets a name, as dandischema requires one
@@ -1377,8 +1407,11 @@ def test_species_record_matching_methods() -> None:
     assert record.matches_name("mus musculus - house mouse")
     assert record.matches_name("mus musculus")
     assert record.matches_name("house mouse")
-    # The prefix branch is deliberately broad, which is worth writing down.
-    assert record.matches_name("mushroom")
+    # The prefix matches only as a whole word, followed by a non-letter or nothing
+    assert record.matches_name("mus")
+    assert record.matches_name("mus_musculus")
+    assert not record.matches_name("mushroom")
+    assert not record.matches_name("mustela putorius furo")
     assert not record.matches_name("rattus norvegicus")
 
     assert record.matches_common_name("mouse")
