@@ -77,6 +77,18 @@ Options
         Skip content-dependent validators (pynwb, nwbinspector, ...) for each
         such file but still validate its path layout
 
+.. option:: --bids-schema <URL-or-tag>
+
+    The BIDS schema for bids-validator-deno_ to validate BIDS datasets against,
+    given to it as its ``--schema`` option: a tag of a BIDS release (e.g.,
+    ``v1.10.0``), ``stable``, ``latest``, the URL of a JSON schema, or the path
+    to a local file with one (given to it as a ``file:`` URL).  By default, the
+    schema bundled with bids-validator-deno is used.  This option can also be
+    set with the :envvar:`DANDI_BIDS_SCHEMA` environment variable.
+
+    If its own ``BIDS_SCHEMA`` environment variable is set, bids-validator-deno
+    uses that schema instead, and a warning says so.
+
 .. option:: --load <file>
 
     Instead of running validation, load previously saved results from the
@@ -84,6 +96,7 @@ Options
     render them.  Can be specified multiple times; cannot be combined with
     paths.
 
+.. _bids-validator-deno: https://pypi.org/project/bids-validator-deno/
 .. _DataLad: https://www.datalad.org
 .. _git-annex: https://git-annex.branchable.com
 

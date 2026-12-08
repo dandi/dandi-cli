@@ -16,6 +16,7 @@ from ..cmd_validate import (
     validate,
 )
 from ..command import main
+from ...files import bids
 from ...tests.xfail import mark_xfail_windows_python313_posixsubprocess
 from ...validate._io import load_validation_jsonl
 from ...validate._types import (
@@ -1010,3 +1011,61 @@ def test_validate_broken_symlink_path_argument(tmp_path: Path) -> None:
     r = CliRunner().invoke(validate, [str(ds / "sub-001" / "nonexistent.nwb")])
     assert r.exit_code == 2
     assert "does not exist" in r.output
+
+
+@pytest.fixture
+def tiny_bids_dandiset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A Dandiset that is a BIDS dataset, with the environment free of BIDS schemas"""
+    monkeypatch.delenv("DANDI_BIDS_SCHEMA", raising=False)
+    monkeypatch.delenv("BIDS_SCHEMA", raising=False)
+    ds = tmp_path / "ds"
+    ds.mkdir()
+    (ds / "dandiset.yaml").write_text("identifier: '000027'\n")
+    (ds / "dataset_description.json").write_text(
+        json.dumps({"Name": "test", "BIDSVersion": "1.10.0"})
+    )
+    return ds
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "args, env, expected",
+    [
+        ([], {}, None),
+        (["--bids-schema", "v1.10.0"], {}, "v1.10.0"),
+        ([], {"DANDI_BIDS_SCHEMA": "v1.9.0"}, "v1.9.0"),
+        (["--bids-schema", "v1.10.0"], {"DANDI_BIDS_SCHEMA": "v1.9.0"}, "v1.10.0"),
+        ([], {"DANDI_BIDS_SCHEMA": ""}, None),
+    ],
+)
+def test_validate_bids_schema(
+    tiny_bids_dandiset: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    args: list[str],
+    env: dict[str, str],
+    expected: str | None,
+) -> None:
+    """
+    --bids-schema, or else DANDI_BIDS_SCHEMA, is the schema given to the BIDS
+    validator
+    """
+    schemas = []
+
+    def fake_bids_validate(*_args: object, **kwargs: object) -> list:
+        schemas.append(kwargs.get("schema"))
+        return []
+
+    monkeypatch.setattr(bids, "bids_validate", fake_bids_validate)
+    r = CliRunner().invoke(validate, [*args, str(tiny_bids_dandiset)], env=env)
+    assert r.exit_code == 0, r.output
+    assert schemas == [expected]
+
+
+@pytest.mark.ai_generated
+def test_validate_bids_schema_invalid(tiny_bids_dandiset: Path) -> None:
+    """A schema the BIDS validator cannot load fails validation"""
+    r = CliRunner().invoke(
+        validate, ["--bids-schema", "no-such-schema", str(tiny_bids_dandiset)]
+    )
+    assert r.exit_code == 1, r.output
+    assert "BIDS.VALIDATOR_ERROR" in r.output

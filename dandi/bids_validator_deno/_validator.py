@@ -3,6 +3,7 @@
 
 from importlib.metadata import version
 import json
+import os
 from pathlib import Path
 import re
 from subprocess import CompletedProcess, TimeoutExpired, run
@@ -151,6 +152,7 @@ def bids_validate(
     config: Optional[dict] = None,
     ignore_nifti_headers: bool = False,
     recursive: bool = False,
+    schema: Optional[str] = None,
 ) -> list[ValidationResult]:
     """
     Validate a file directory as a BIDS dataset with the deno-compiled BIDS validator
@@ -169,6 +171,11 @@ def bids_validate(
     recursive : bool
         If `True`, validate datasets found in derivatives directories in addition to
         root dataset
+    schema : Optional[str]
+        The BIDS schema to validate against, provided through the `--schema` option
+        of the deno-compiled BIDS validator; see `_bids_validate()`
+
+        .. versionadded:: 0.86.0
 
     Returns
     -------
@@ -178,7 +185,9 @@ def bids_validate(
     """
 
     try:
-        bv_result = _bids_validate(dir_, config, ignore_nifti_headers, recursive)
+        bv_result = _bids_validate(
+            dir_, config, ignore_nifti_headers, recursive, schema
+        )
     except ValidatorError as e:
         lgr.debug("%s", e)
         return [
@@ -211,6 +220,7 @@ def _bids_validate(
     config: Optional[dict] = None,
     ignore_nifti_headers: bool = False,
     recursive: bool = False,
+    schema: Optional[str] = None,
 ) -> BidsValidationResult:
     """
     Validate a file directory as a BIDS dataset with the deno-compiled BIDS validator
@@ -229,6 +239,13 @@ def _bids_validate(
     recursive : bool
         If `True`, validate datasets found in derivatives directories in addition to
         root dataset
+    schema : Optional[str]
+        The BIDS schema to validate against, provided through the `--schema` option
+        of the deno-compiled BIDS validator: a tag of a BIDS release (e.g.,
+        ``"v1.10.0"``), ``"stable"``, ``"latest"``, the URL of a JSON schema, or the
+        path to a local file with one.  If `None`, the deno-compiled BIDS validator
+        will be invoked without the `--schema` option, i.e., it will use the schema it
+        is bundled with.
 
     Returns
     -------
@@ -256,6 +273,16 @@ def _bids_validate(
         conditional_ops.append("--ignoreNiftiHeaders")
     if recursive:
         conditional_ops.append("--recursive")
+    if schema is not None:
+        if (bids_schema_env := os.environ.get("BIDS_SCHEMA")) is not None:
+            lgr.warning(
+                "%s validates against the BIDS schema in its BIDS_SCHEMA environment "
+                "variable (%r), not the one requested (%r)",
+                CMD,
+                bids_schema_env,
+                schema,
+            )
+        conditional_ops.extend(["--schema", _get_schema_arg(schema)])
 
     with TemporaryDirectory() as tmp_dir:
         if config is not None:
@@ -301,6 +328,19 @@ def _bids_validate(
 
     # Parse the content, in JSON format, of the outfile
     return BidsValidationResult.model_validate_json(outfile_content, strict=True)
+
+
+def _get_schema_arg(schema: str) -> str:
+    """
+    Produce the value of the `--schema` option of the deno-compiled BIDS validator for
+    a BIDS schema given as described in `_bids_validate()`
+
+    The validator fetches a schema by URL, so the path to an existing local file is
+    turned into a ``file:`` URL; anything else is passed as is.
+    """
+    if os.path.isfile(schema):
+        return Path(schema).resolve().as_uri()
+    return schema
 
 
 def _get_validator_error_msg(e: ValidatorError) -> str:

@@ -522,6 +522,11 @@ nothing), and so does any unrelated change.  Things to know:
 
 - `DANDI_LOG_LEVEL` -- set log level. By default `INFO`, should be an int (`10` - `DEBUG`).
 
+- `DANDI_BIDS_SCHEMA` -- the default for the `--bids-schema` option of
+  `dandi validate`: the BIDS schema for bids-validator-deno to validate BIDS
+  datasets against.  An empty value means the schema bundled with
+  bids-validator-deno.
+
 - `DANDI_CACHE` -- clear persistent cache handling. Known values
   are `clear` - would clear the cache, `ignore` - would ignore it. Note that for
   metadata cache we use only released portion of `dandi.__version__` as a token.

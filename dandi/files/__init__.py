@@ -79,6 +79,7 @@ def find_dandi_files(
     dandiset_path: str | Path | None = None,
     allow_all: bool = False,
     include_metadata: bool = False,
+    bids_schema: str | None = None,
 ) -> Iterator[DandiFile]:
     """
     Yield all DANDI files at or under the paths in ``paths`` (which may be
@@ -102,6 +103,9 @@ def find_dandi_files(
         `dandi.files.bids`.  Otherwise it is regular DANDI layout, and a warning
         says why.
 
+    .. versionchanged:: 0.86.0
+        Added the ``bids_schema`` parameter.
+
     :param dandiset_path:
         The path to the root of the Dandiset in which the paths are located.
         All paths in ``paths`` must be equal to or subpaths of
@@ -115,6 +119,9 @@ def find_dandi_files(
         If true, the Dandiset's :file:`dandiset.yaml` file is returned as a
         `DandisetMetadataFile` instance.  If false, it is not returned at all
         (unless ``allow_all`` is true).
+    :param bids_schema:
+        The BIDS schema to validate the BIDS datasets found against; see
+        `BIDSDatasetDescriptionAsset.bids_schema`.
     """
 
     # A pair of each file or directory being considered plus the most recent
@@ -147,6 +154,7 @@ def find_dandi_files(
                 if is_bids_dataset_description(p / BIDS_DATASET_DESCRIPTION):
                     bids = dandi_file(p / BIDS_DATASET_DESCRIPTION, dandiset_path)
                     assert isinstance(bids, BIDSDatasetDescriptionAsset)
+                    bids.bids_schema = bids_schema
                     bidsdd = bids
                     bids_roots.append(p)
                 path_queue.extend((q, bidsdd) for q in p.iterdir())
@@ -165,6 +173,7 @@ def find_dandi_files(
                     ):
                         bids2 = dandi_file(p / BIDS_DATASET_DESCRIPTION, dandiset_path)
                         assert isinstance(bids2, BIDSDatasetDescriptionAsset)
+                        bids2.bids_schema = bids_schema
                         bidsdd = bids2
                         bids_roots.append(p)
                     path_queue.extend((q, bidsdd) for q in p.iterdir())

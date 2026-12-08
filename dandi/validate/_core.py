@@ -170,6 +170,7 @@ def validate(
     devel_debug: bool = False,
     allow_any_path: bool = False,
     missing_file_content: MissingFileContent = MissingFileContent.error,
+    bids_schema: str | None = None,
 ) -> Iterator[ValidationResult]:
     """Validate content
 
@@ -182,6 +183,11 @@ def validate(
       datalad dataset without fetched data).  ``error`` emits a concise error,
       ``skip`` skips the file with a warning, ``only-non-data`` skips
       content-dependent validators but still validates path layout.
+    bids_schema : str | None
+      The BIDS schema to validate BIDS datasets against with the deno-compiled
+      BIDS validator: a tag of a BIDS release (e.g., ``"v1.10.0"``),
+      ``"stable"``, ``"latest"``, the URL of a JSON schema, or the path to a
+      local file with one.  `None` for the schema the validator is bundled with.
 
     Yields
     ------
@@ -211,7 +217,10 @@ def validate(
                 message="Path is not inside a Dandiset",
             )
         for df in find_dandi_files(
-            p, dandiset_path=dandiset_path, allow_all=allow_any_path
+            p,
+            dandiset_path=dandiset_path,
+            allow_all=allow_any_path,
+            bids_schema=bids_schema,
         ):
             # Handle broken symlinks (missing file content)
             if _is_broken_symlink(df.filepath):

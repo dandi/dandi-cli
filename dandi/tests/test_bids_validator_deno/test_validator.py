@@ -1,8 +1,11 @@
+import json
+import logging
 from pathlib import Path
 from subprocess import CompletedProcess, TimeoutExpired
 from typing import Any, Optional
 from unittest.mock import ANY, patch
 
+from bidsschematools.schema import export_schema, load_schema
 from packaging.version import parse as parse_ver_str
 import pytest
 
@@ -19,6 +22,7 @@ from dandi.bids_validator_deno._validator import (
     _bids_validate,
     _get_msg,
     _get_path,
+    _get_schema_arg,
     _get_scope,
     _invoke_validator,
     bids_validate,
@@ -430,6 +434,78 @@ class Test_BidsValidate:
         result = _bids_validate(tmp_path)
         assert isinstance(result, BidsValidationResult)
 
+    @pytest.mark.ai_generated
+    def test_validate_local_schema(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """
+        A schema given as the relative path to a local file is passed to the validator
+        as a ``file:`` URL, and the validator validates against it
+        """
+        monkeypatch.delenv("BIDS_SCHEMA", raising=False)
+        dataset = tmp_path / "dataset"
+        dataset.mkdir()
+        bundled_version = _bids_validate(dataset).summary.schemaVersion
+        schema = json.loads(export_schema(load_schema()))
+        if schema["schema_version"] != bundled_version:
+            pytest.skip(
+                f"The schema of bidsschematools ({schema['schema_version']}) is not "
+                f"the one bundled with {CMD} ({bundled_version})"
+            )
+        # Mark the schema to tell it from the bundled one
+        schema["schema_version"] = f"{bundled_version}+test"
+        (tmp_path / "schema.json").write_text(json.dumps(schema))
+        monkeypatch.chdir(tmp_path)
+
+        with patch(
+            "dandi.bids_validator_deno._validator._invoke_validator",
+            wraps=_invoke_validator,
+        ) as mock_invoke:
+            result = _bids_validate(dataset, schema="schema.json")
+
+        args = mock_invoke.call_args.args[0]
+        assert args[args.index("--schema") + 1] == (
+            (tmp_path / "schema.json").resolve().as_uri()
+        )
+        assert result.summary.schemaVersion == f"{bundled_version}+test"
+
+    @pytest.mark.ai_generated
+    def test_validate_invalid_schema(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """
+        A schema the validator cannot load makes it fail, which is reported as an
+        error
+        """
+        monkeypatch.delenv("BIDS_SCHEMA", raising=False)
+        monkeypatch.chdir(tmp_path)
+        (result,) = bids_validate(tmp_path, schema="no-such-schema")
+        assert result.id == "BIDS.VALIDATOR_ERROR"
+        assert result.severity is Severity.ERROR
+        assert isinstance(result.origin_result, ValidatorError)
+        cmd = result.origin_result.cmd
+        assert cmd[cmd.index("--schema") + 1] == "no-such-schema"
+
+    @pytest.mark.ai_generated
+    def test_schema_overridden_by_env(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """
+        A warning tells that the BIDS_SCHEMA environment variable of the validator
+        overrides the schema requested
+        """
+        monkeypatch.setenv("BIDS_SCHEMA", "env-schema")
+        with caplog.at_level(logging.WARNING, logger="dandi"):
+            bids_validate(tmp_path, schema="v1.10.0")
+        assert any(
+            "'env-schema'" in r.getMessage() and "'v1.10.0'" in r.getMessage()
+            for r in caplog.records
+            if r.levelno == logging.WARNING
+        )
+
     @pytest.mark.parametrize("ds_name", BIDS_TESTDATA_SELECTION)
     def test_validate_bids_examples(self, ds_name: str, bids_examples: Path) -> None:
         """
@@ -689,3 +765,34 @@ def test_get_path(
         assert result == ds_path.resolve().joinpath(expected_tail)
     else:
         assert result is None
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "schema",
+    [
+        "v1.10.0",
+        "latest",
+        "https://bids-specification.readthedocs.io/en/v1.10.0/schema.json",
+        "file:///some/schema.json",
+        "no-such-file.json",
+    ],
+)
+def test_get_schema_arg_as_is(
+    schema: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tags, URLs, and paths to no existing file are passed to the validator as is"""
+    monkeypatch.chdir(tmp_path)
+    assert _get_schema_arg(schema) == schema
+
+
+@pytest.mark.ai_generated
+def test_get_schema_arg_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The path to an existing file, absolute or relative, becomes a file: URL"""
+    schema_file = tmp_path / "schema.json"
+    schema_file.write_text("{}")
+    monkeypatch.chdir(tmp_path)
+    url = schema_file.resolve().as_uri()
+    assert url.startswith("file:")
+    assert _get_schema_arg(str(schema_file)) == url
+    assert _get_schema_arg("schema.json") == url
