@@ -172,8 +172,10 @@ def bids_validate(
         If `True`, validate datasets found in derivatives directories in addition to
         root dataset
     schema : Optional[str]
-        The BIDS schema to validate against, provided through the `--schema` option
-        of the deno-compiled BIDS validator; see `_bids_validate()`
+        The BIDS schema to validate against, passed as is as the `--schema` option of
+        the BIDS validator: e.g., a tag of a BIDS release (``"v1.10.0"``),
+        ``"stable"``, ``"latest"``, or the URL of a JSON schema.  If `None`, the
+        validator uses the schema it is bundled with.
 
         .. versionadded:: 0.86.0
 
@@ -240,12 +242,11 @@ def _bids_validate(
         If `True`, validate datasets found in derivatives directories in addition to
         root dataset
     schema : Optional[str]
-        The BIDS schema to validate against, provided through the `--schema` option
-        of the deno-compiled BIDS validator: a tag of a BIDS release (e.g.,
-        ``"v1.10.0"``), ``"stable"``, ``"latest"``, the URL of a JSON schema, or the
-        path to a local file with one.  If `None`, the deno-compiled BIDS validator
-        will be invoked without the `--schema` option, i.e., it will use the schema it
-        is bundled with.
+        The BIDS schema to validate against, passed as is as the `--schema` option of
+        the BIDS validator: e.g., a tag of a BIDS release (``"v1.10.0"``),
+        ``"stable"``, ``"latest"``, or the URL of a JSON schema.  If `None`, the
+        validator will be invoked without the `--schema` option, i.e., it will use the
+        schema it is bundled with.
 
     Returns
     -------
@@ -282,7 +283,7 @@ def _bids_validate(
                 bids_schema_env,
                 schema,
             )
-        conditional_ops.extend(["--schema", _get_schema_arg(schema)])
+        conditional_ops.extend(["--schema", schema])
 
     with TemporaryDirectory() as tmp_dir:
         if config is not None:
@@ -330,24 +331,11 @@ def _bids_validate(
     return BidsValidationResult.model_validate_json(outfile_content, strict=True)
 
 
-def _get_schema_arg(schema: str) -> str:
-    """
-    Produce the value of the `--schema` option of the deno-compiled BIDS validator for
-    a BIDS schema given as described in `_bids_validate()`
-
-    The validator fetches a schema by URL, so the path to an existing local file is
-    turned into a ``file:`` URL; anything else is passed as is.
-    """
-    if os.path.isfile(schema):
-        return Path(schema).resolve().as_uri()
-    return schema
-
-
 def _get_validator_error_msg(e: ValidatorError) -> str:
     """
-    Produce a human-readable message for a failed execution of the deno-compiled BIDS
-    validator: the first line it wrote to stderr (e.g., why it could not load the
-    schema), or its exit code if it wrote nothing there
+    Produce a human-readable message for a failed execution of the BIDS validator: the
+    first line it wrote to stderr (e.g., why it could not load the schema), or its
+    exit code if it wrote nothing there
     """
     msg = "Deno-compiled BIDS validator failed in execution"
     if lines := strip_sgr(e.stderr).strip().splitlines():

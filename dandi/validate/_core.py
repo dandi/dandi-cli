@@ -184,10 +184,10 @@ def validate(
       ``skip`` skips the file with a warning, ``only-non-data`` skips
       content-dependent validators but still validates path layout.
     bids_schema : str | None
-      The BIDS schema to validate BIDS datasets against with the deno-compiled
-      BIDS validator: a tag of a BIDS release (e.g., ``"v1.10.0"``),
-      ``"stable"``, ``"latest"``, the URL of a JSON schema, or the path to a
-      local file with one.  `None` for the schema the validator is bundled with.
+      The BIDS schema to validate BIDS datasets against, passed as is as the
+      ``--schema`` option of the BIDS validator: e.g., a tag of a BIDS release
+      (``"v1.10.0"``), ``"stable"``, ``"latest"``, or the URL of a JSON schema.
+      `None` for the schema the validator is bundled with.
 
     Yields
     ------

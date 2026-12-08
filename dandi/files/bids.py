@@ -147,11 +147,10 @@ class BIDSDatasetDescriptionAsset(LocalFileAsset):
     #: A list of all other assets in the dataset
     dataset_files: list[BIDSAsset] = field(default_factory=list)
 
-    #: The BIDS schema to validate the dataset against with the deno-compiled
-    #: BIDS validator, given as its ``--schema`` option: a tag of a BIDS release
-    #: (e.g., ``"v1.10.0"``), ``"stable"``, ``"latest"``, the URL of a JSON
-    #: schema, or the path to a local file with one; `None` for the schema the
-    #: validator is bundled with.
+    #: The BIDS schema to validate the dataset against, passed as is as the
+    #: ``--schema`` option of the BIDS validator: e.g., a tag of a BIDS release
+    #: (``"v1.10.0"``), ``"stable"``, ``"latest"``, or the URL of a JSON schema;
+    #: `None` for the schema the validator is bundled with.
     #:
     #: .. versionadded:: 0.86.0
     bids_schema: str | None = None

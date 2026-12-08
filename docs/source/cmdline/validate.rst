@@ -80,11 +80,10 @@ Options
 .. option:: --bids-schema <URL-or-tag>
 
     The BIDS schema for bids-validator-deno_ to validate BIDS datasets against,
-    given to it as its ``--schema`` option: a tag of a BIDS release (e.g.,
-    ``v1.10.0``), ``stable``, ``latest``, the URL of a JSON schema, or the path
-    to a local file with one (given to it as a ``file:`` URL).  By default, the
-    schema bundled with bids-validator-deno is used.  This option can also be
-    set with the :envvar:`DANDI_BIDS_SCHEMA` environment variable.
+    passed as is as its ``--schema`` option: e.g., a tag of a BIDS release
+    (``v1.10.0``), ``stable``, ``latest``, or the URL of a JSON schema.  By
+    default, the schema bundled with bids-validator-deno is used.  This option
+    can also be set with the :envvar:`DANDI_BIDS_SCHEMA` environment variable.
 
     If its own ``BIDS_SCHEMA`` environment variable is set, bids-validator-deno
     uses that schema instead, and a warning says so.

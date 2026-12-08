@@ -183,8 +183,8 @@ def _filter_results(
     show_envvar=True,
     help="BIDS schema for bids-validator-deno to validate BIDS datasets against "
     "(its --schema option): a tag of a BIDS release (e.g., v1.10.0), 'stable', "
-    "'latest', the URL of a JSON schema, or the path to a local file with one.  "
-    "By default, the schema bundled with bids-validator-deno.",
+    "'latest', or the URL of a JSON schema.  By default, the schema bundled with "
+    "bids-validator-deno.",
 )
 @click.option(
     "--load",
