@@ -426,20 +426,10 @@ GROUP_METADATA_FILES = frozenset({".zgroup", ".zattrs", ".zmetadata", "zarr.json
 
 def _is_empty_group(root: LocalZarrEntry) -> bool:
     """
-    Return whether the Zarr group whose file tree is rooted at ``root`` holds
-    nothing that would be uploaded but its own metadata.
-
-    Anything else counts as content, even if it is not a valid Zarr member
-    (e.g. an arbitrary ``a/b/c/...`` tree, or an array whose metadata is
-    unreadable, such as an unfetched git-annex symlink), so that
-    ``dandi_zarr.empty_group`` is not reported on top of whatever else is
-    wrong.  What is not uploaded (`exclude_from_zarr`, directories without
-    files) is not content.  The file tree is listed rather than asking
-    zarr-python for the group's members (``len(group)``): zarr-python 3 skips
-    a member it does not recognize with a `ZarrUserWarning`, so the answer
-    would depend on the warnings filter in effect -- under ``filterwarnings =
-    error``, as in our tests, it raises instead.
+    Whether the Zarr group at ``root`` holds nothing to upload but its own
+    metadata.  Anything else is content, even if not a valid Zarr member.
     """
+    # Not len(group), which skips (with a warning) members zarr does not recognize
     return not any(
         e.name not in GROUP_METADATA_FILES and (not e.is_dir() or _has_files(e))
         for e in root.iterdir()
