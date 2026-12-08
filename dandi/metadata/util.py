@@ -481,8 +481,6 @@ class SpeciesRecord:
             value == self.name.lower()
             or (
                 self.prefix is not None
-                # A letter after the prefix means another word, such as the
-                # genus "Mustela" after the "mus" of "Mus".
                 and re.match(rf"{re.escape(self.prefix)}(?![a-z])", value) is not None
             )
             or value == self.scientific_name.lower()
