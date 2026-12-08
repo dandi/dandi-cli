@@ -10,6 +10,7 @@ import subprocess
 import sys
 from typing import Any
 from unittest.mock import ANY
+import warnings
 
 from dandischema.models import BareAsset, get_schema_version
 import h5py
@@ -78,6 +79,19 @@ def mkzarrnode(path: Path, node_type: str = "group", zarr_format: int = 3) -> No
     else:
         name = ".zgroup" if node_type == "group" else ".zarray"
         (path / name).write_text(json.dumps({"zarr_format": 2}))
+
+
+def validation_ids(path: Path, default_warnings: bool) -> list[str]:
+    """
+    The IDs of the validation results for the file at ``path``, validated with
+    the warnings filter as configured (warnings errors, as under our
+    ``tox.ini``) or, if ``default_warnings``, with no warning made an error,
+    as where users run dandi or its tests are run without our ``tox.ini``
+    """
+    with warnings.catch_warnings():
+        if default_warnings:
+            warnings.simplefilter("default")
+        return [r.id for r in dandi_file(path).get_validation_errors()]
 
 
 @pytest.mark.ai_generated
@@ -899,6 +913,9 @@ def test_pytest_plugin_loads_without_zarr() -> None:
 
 @pytest.mark.ai_generated
 @pytest.mark.parametrize(
+    "default_warnings", [False, True], ids=["configured-warnings", "default-warnings"]
+)
+@pytest.mark.parametrize(
     "zarr_format, meta_name, result_id",
     [
         (2, ".zarray", "zarr.invalid_metadata"),
@@ -906,7 +923,11 @@ def test_pytest_plugin_loads_without_zarr() -> None:
     ],
 )
 def test_validate_zarr_broken_metadata_symlink(
-    tmp_path: Path, zarr_format: int, meta_name: str, result_id: str
+    tmp_path: Path,
+    zarr_format: int,
+    meta_name: str,
+    result_id: str,
+    default_warnings: bool,
 ) -> None:
     # For example, git-annex content that has not been fetched
     zarr_path = tmp_path / "example.zarr"
@@ -918,7 +939,49 @@ def test_validate_zarr_broken_metadata_symlink(
         meta_path.symlink_to(tmp_path / "absent")
     except OSError as exc:
         pytest.skip(f"Cannot create symlink: {exc}")
-    assert [r.id for r in dandi_file(zarr_path).get_validation_errors()] == [result_id]
+    assert validation_ids(zarr_path, default_warnings) == [result_id]
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "default_warnings", [False, True], ids=["configured-warnings", "default-warnings"]
+)
+@pytest.mark.parametrize(
+    "files, consolidated, result_ids",
+    [
+        pytest.param([], False, ["dandi_zarr.empty_group"], id="empty"),
+        pytest.param([], True, ["dandi_zarr.empty_group"], id="empty-consolidated"),
+        # Not uploaded, so not content
+        pytest.param(
+            [
+                ".git/HEAD",
+                ".datalad/config",
+                ".gitattributes",
+                "a/",
+                "b/c/",
+                "d/.git/x",
+            ],
+            False,
+            ["dandi_zarr.empty_group"],
+            id="excluded",
+        ),
+        # Not a Zarr member, which zarr-python skips with a warning
+        pytest.param(["a/b/c"], False, [], id="non-zarr-tree"),
+    ],
+)
+def test_validate_zarr2_empty_group(
+    tmp_path: Path,
+    files: list[str],
+    consolidated: bool,
+    result_ids: list[str],
+    default_warnings: bool,
+) -> None:
+    zarr_path = tmp_path / "example.zarr"
+    zarr.open_group(zarr_path, mode="w", zarr_format=2)
+    mkpaths(zarr_path, *files)
+    if consolidated:
+        zarr.consolidate_metadata(zarr_path, zarr_format=2)
+    assert validation_ids(zarr_path, default_warnings) == result_ids
 
 
 @pytest.mark.ai_generated

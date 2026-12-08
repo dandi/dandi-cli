@@ -83,6 +83,12 @@ jobs:
           - os: ubuntu-latest
             python: 3.14
             mode: dev-deps
+          # No warning made an error, unlike in tox.ini: as users run dandi,
+          # and as its tests run without our tox.ini, e.g. on Python 3.11 in
+          # dandi-schema's test-dandi-cli
+          - os: ubuntu-latest
+            python: '3.11'
+            mode: default-warnings
           - os: ubuntu-latest
             python: '3.11'
             mode: nfs
@@ -168,10 +174,13 @@ jobs:
 
     - name: Run all tests except those involving obolibrary
       if: matrix.mode != 'dandi-api' && matrix.mode != 'obolibrary-only' && matrix.mode != 'lowest-deps'
+      env:
+        # `-W` takes precedence over tox.ini's `filterwarnings`
+        WARNINGS_OPTS: ${{ matrix.mode == 'default-warnings' && '-W default' || '' }}
       # Start coverage before pytest, which loads dandi's pytest plugin (and
       # thus imports most of dandi) before pytest-cov would start it
       run: |
-        python -m coverage run -m pytest -s -v -m "not obolibrary" dandi
+        python -m coverage run -m pytest -s -v -m "not obolibrary" $WARNINGS_OPTS dandi
         python -m coverage combine
         python -m coverage xml
 
