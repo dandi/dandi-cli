@@ -311,10 +311,46 @@ class TestBidsValidate:
         assert result.origin.validator == Validator.bids_validator_deno
         assert result.scope == Scope.DATASET
         assert result.origin_result is validator_error
+        assert result.severity is Severity.ERROR
         assert result.dandiset_path is None
         assert result.dataset_path == tmp_path
-        assert result.message == "Deno-compiled BIDS validator failed in execution"
+        assert (
+            result.message
+            == "Deno-compiled BIDS validator failed in execution: Some error"
+        )
         assert result.path == tmp_path
+
+    @pytest.mark.ai_generated
+    @pytest.mark.parametrize(
+        "stderr, expected_msg",
+        [
+            (
+                "\x1b[31merror\x1b[0m: Failed to load schema\n    at loadSchema\n",
+                "Deno-compiled BIDS validator failed in execution: "
+                "error: Failed to load schema",
+            ),
+            (
+                "\n  \n",
+                "Deno-compiled BIDS validator failed in execution with exit code 3",
+            ),
+        ],
+    )
+    def test_validator_failure_msg(
+        self, stderr: str, expected_msg: str, tmp_path: Path
+    ) -> None:
+        """
+        The message of a failed execution gives the first line of stderr, without
+        color codes, or the exit code if there is nothing in stderr
+        """
+        validator_error = ValidatorError(
+            cmd=[CMD, str(tmp_path)], returncode=3, stdout="", stderr=stderr
+        )
+        with patch(
+            "dandi.bids_validator_deno._validator._bids_validate",
+            side_effect=validator_error,
+        ):
+            (result,) = bids_validate(tmp_path)
+        assert result.message == expected_msg
 
 
 # noinspection PyPep8Naming

@@ -12,6 +12,7 @@ from typing import Optional
 from packaging.version import parse as parse_ver_str
 from pydantic import DirectoryPath, validate_call
 
+from dandi import get_logger
 from dandi.utils import find_parent_directory_containing
 from dandi.validate._types import (
     Origin,
@@ -26,6 +27,8 @@ from dandi.validate._types import (
 from ._bids_version import get_bids_version
 from ._models import BidsValidationResult, Issue
 from ._models import Severity as BidsSeverity
+
+lgr = get_logger()
 
 DISTRIBUTION_NAME = CMD = "bids-validator-deno"
 TIMEOUT = 600.0  # 10 minutes, in seconds
@@ -177,6 +180,7 @@ def bids_validate(
     try:
         bv_result = _bids_validate(dir_, config, ignore_nifti_headers, recursive)
     except ValidatorError as e:
+        lgr.debug("%s", e)
         return [
             ValidationResult(
                 id="BIDS.VALIDATOR_ERROR",
@@ -189,9 +193,11 @@ def bids_validate(
                 ),
                 scope=Scope.DATASET,
                 origin_result=e,
+                # A dataset that could not be validated must not pass validation
+                severity=Severity.ERROR,
                 dandiset_path=find_parent_directory_containing("dandiset.yaml", dir_),
                 dataset_path=dir_,
-                message="Deno-compiled BIDS validator failed in execution",
+                message=_get_validator_error_msg(e),
                 path=dir_,
             )
         ]
@@ -295,6 +301,18 @@ def _bids_validate(
 
     # Parse the content, in JSON format, of the outfile
     return BidsValidationResult.model_validate_json(outfile_content, strict=True)
+
+
+def _get_validator_error_msg(e: ValidatorError) -> str:
+    """
+    Produce a human-readable message for a failed execution of the deno-compiled BIDS
+    validator: the first line it wrote to stderr (e.g., why it could not load the
+    schema), or its exit code if it wrote nothing there
+    """
+    msg = "Deno-compiled BIDS validator failed in execution"
+    if lines := strip_sgr(e.stderr).strip().splitlines():
+        return f"{msg}: {lines[0].strip()}"
+    return f"{msg} with exit code {e.returncode}"
 
 
 def get_version() -> str:
