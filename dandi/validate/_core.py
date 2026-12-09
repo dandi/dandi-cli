@@ -189,6 +189,8 @@ def validate(
       (``"v1.10.0"``), ``"stable"``, ``"latest"``, or the URL of a JSON schema.
       `None` for the schema the validator is bundled with.
 
+      .. versionadded:: 0.86.0
+
     Yields
     ------
     path, errors

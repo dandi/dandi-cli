@@ -275,7 +275,8 @@ def _bids_validate(
     if recursive:
         conditional_ops.append("--recursive")
     if schema is not None:
-        if (bids_schema_env := os.environ.get("BIDS_SCHEMA")) is not None:
+        bids_schema_env = os.environ.get("BIDS_SCHEMA")
+        if bids_schema_env is not None and bids_schema_env != schema:
             lgr.warning(
                 "%s validates against the BIDS schema in its BIDS_SCHEMA environment "
                 "variable (%r), not the one requested (%r)",
@@ -334,12 +335,14 @@ def _bids_validate(
 def _get_validator_error_msg(e: ValidatorError) -> str:
     """
     Produce a human-readable message for a failed execution of the BIDS validator: the
-    first line it wrote to stderr (e.g., why it could not load the schema), or its
-    exit code if it wrote nothing there
+    line in which Deno reports the uncaught error (e.g., that the schema could not be
+    loaded, from where, and why), else the first line written to stderr, or the exit
+    code if nothing was written there
     """
     msg = "Deno-compiled BIDS validator failed in execution"
     if lines := strip_sgr(e.stderr).strip().splitlines():
-        return f"{msg}: {lines[0].strip()}"
+        line = next((ln for ln in lines if ln.startswith("error: ")), lines[0])
+        return f"{msg}: {line.strip()}"
     return f"{msg} with exit code {e.returncode}"
 
 

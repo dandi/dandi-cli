@@ -181,6 +181,9 @@ def find_dandi_files(
                     yield df
         else:
             df = dandi_file(p, dandiset_path, bids_dataset_description=bidsdd)
+            if isinstance(df, BIDSDatasetDescriptionAsset):
+                # Also when the file itself is among the paths given
+                df.bids_schema = bids_schema
             if type(df) is GenericAsset and p.name == BIDS_DATASET_DESCRIPTION:
                 lgr.warning(
                     "%s: %s, so not treating %s as a BIDS dataset",

@@ -85,6 +85,10 @@ Options
     default, the schema bundled with bids-validator-deno is used.  This option
     can also be set with the :envvar:`DANDI_BIDS_SCHEMA` environment variable.
 
+    The installed bids-validator-deno has to support the schema: version 3.1.0,
+    e.g., fails with ``v1.9.0``.  A failure to load or use the schema is
+    reported as a ``BIDS.VALIDATOR_ERROR`` error.
+
     If its own ``BIDS_SCHEMA`` environment variable is set, bids-validator-deno
     uses that schema instead, and a warning says so.
 

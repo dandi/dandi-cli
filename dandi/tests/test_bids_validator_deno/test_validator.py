@@ -327,10 +327,22 @@ class TestBidsValidate:
     @pytest.mark.parametrize(
         "stderr, expected_msg",
         [
+            # As written by bids-validator-deno 3.1.0 for `--schema bogus`, abridged
             (
-                "\x1b[31merror\x1b[0m: Failed to load schema\n    at loadSchema\n",
+                "TypeError: Invalid URL: 'bogus'\n"
+                "    at getSerialization (ext:deno_web/00_url.js:1:1270)\n"
+                "    at loadSchema (file:///src/setup/loadSchema.ts:19:5)\n"
+                "\x1b[0m\x1b[1m\x1b[31merror\x1b[0m: Uncaught (in promise) Error: "
+                "Failed to load schema from bogus: Invalid URL: 'bogus'\n"
+                "    at loadSchema (file:///src/setup/loadSchema.ts:30:11)\n",
                 "Deno-compiled BIDS validator failed in execution: "
-                "error: Failed to load schema",
+                "error: Uncaught (in promise) Error: "
+                "Failed to load schema from bogus: Invalid URL: 'bogus'",
+            ),
+            (
+                "\x1b[31mSomething\x1b[0m went wrong\n    at main\n",
+                "Deno-compiled BIDS validator failed in execution: "
+                "Something went wrong",
             ),
             (
                 "\n  \n",
@@ -342,8 +354,9 @@ class TestBidsValidate:
         self, stderr: str, expected_msg: str, tmp_path: Path
     ) -> None:
         """
-        The message of a failed execution gives the first line of stderr, without
-        color codes, or the exit code if there is nothing in stderr
+        The message of a failed execution gives the line in which Deno reports the
+        uncaught error, else the first line of stderr, without color codes, or the
+        exit code if there is nothing in stderr
         """
         validator_error = ValidatorError(
             cmd=[CMD, str(tmp_path)], returncode=3, stdout="", stderr=stderr
@@ -492,17 +505,27 @@ class Test_BidsValidate:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         """
-        A warning tells that the BIDS_SCHEMA environment variable of the validator
-        overrides the schema requested
+        The BIDS_SCHEMA environment variable of the validator overrides the schema
+        requested, which a warning tells, unless they are the same
         """
+
+        def warnings() -> list[str]:
+            return [
+                r.getMessage() for r in caplog.records if r.levelno == logging.WARNING
+            ]
+
         monkeypatch.setenv("BIDS_SCHEMA", "env-schema")
         with caplog.at_level(logging.WARNING, logger="dandi"):
-            bids_validate(tmp_path, schema="v1.10.0")
-        assert any(
-            "'env-schema'" in r.getMessage() and "'v1.10.0'" in r.getMessage()
-            for r in caplog.records
-            if r.levelno == logging.WARNING
-        )
+            (result,) = bids_validate(tmp_path, schema="v1.10.0")
+        assert any("'env-schema'" in w and "'v1.10.0'" in w for w in warnings())
+        # The validator failed on the schema in BIDS_SCHEMA, not on the one requested
+        assert result.id == "BIDS.VALIDATOR_ERROR"
+        assert result.message is not None and "env-schema" in result.message
+
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="dandi"):
+            bids_validate(tmp_path, schema="env-schema")
+        assert not any("BIDS_SCHEMA" in w for w in warnings())
 
     @pytest.mark.parametrize("ds_name", BIDS_TESTDATA_SELECTION)
     def test_validate_bids_examples(self, ds_name: str, bids_examples: Path) -> None:

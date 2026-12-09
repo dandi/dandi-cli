@@ -1062,10 +1062,16 @@ def test_validate_bids_schema(
 
 
 @pytest.mark.ai_generated
-def test_validate_bids_schema_invalid(tiny_bids_dandiset: Path) -> None:
-    """A schema the BIDS validator cannot load fails validation"""
+@pytest.mark.parametrize("subpath", ["", "dataset_description.json"])
+def test_validate_bids_schema_invalid(tiny_bids_dandiset: Path, subpath: str) -> None:
+    """
+    A schema the BIDS validator cannot load fails validation, also when
+    dataset_description.json rather than the dataset is given
+    """
     r = CliRunner().invoke(
-        validate, ["--bids-schema", "no-such-schema", str(tiny_bids_dandiset)]
+        validate,
+        ["--bids-schema", "no-such-schema", str(tiny_bids_dandiset / subpath)],
     )
     assert r.exit_code == 1, r.output
     assert "BIDS.VALIDATOR_ERROR" in r.output
+    assert "no-such-schema" in r.output
