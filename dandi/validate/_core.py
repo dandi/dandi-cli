@@ -10,6 +10,7 @@ This module provides validation functionality for dandisets, including:
 from __future__ import annotations
 
 from collections.abc import Iterator
+from importlib.metadata import version
 import os
 from pathlib import Path
 from typing import Any
@@ -38,6 +39,7 @@ BIDS_TO_DANDI = {
 def validate_bids(
     *paths: str | Path,
     schema_version: str | None = None,
+    schema_path: str | Path | None = None,
 ) -> list[ValidationResult]:
     """Validate BIDS paths.
 
@@ -47,6 +49,11 @@ def validate_bids(
         Paths to validate.
     devel_debug : bool, optional
         Whether to trigger debugging in the BIDS validator.
+    schema_path : str or Path, optional
+        Path to the BIDS schema (a JSON file) to validate against.  If `None`,
+        bidsschematools uses the schema it is bundled with.
+
+        .. versionadded:: 0.86.0
 
     Returns
     -------
@@ -60,15 +67,20 @@ def validate_bids(
         https://github.com/bids-standard/bids-specification/issues/1262
     """
 
-    import bidsschematools
     from bidsschematools.validator import validate_bids as validate_bids_
 
-    validation_result = validate_bids_(paths, exclude_files=["dandiset.yaml"])
+    validation_result = validate_bids_(
+        paths,
+        schema_path=str(schema_path) if schema_path is not None else None,
+        exclude_files=["dandiset.yaml"],
+    )
     our_validation_result = []
     origin = Origin(
         type=OriginType.VALIDATION,
         validator=Validator.bidsschematools,
-        validator_version=bidsschematools.__version__,
+        # Not `bidsschematools.__version__`, which loads the bundled schema to tell
+        # (logging that it defaults to it, even when another schema is used)
+        validator_version=version("bidsschematools"),
         standard=Standard.BIDS,
         standard_version=validation_result["bids_version"],
     )
@@ -184,10 +196,11 @@ def validate(
       ``skip`` skips the file with a warning, ``only-non-data`` skips
       content-dependent validators but still validates path layout.
     bids_schema : str | None
-      The BIDS schema to validate BIDS datasets against, passed as is as the
-      ``--schema`` option of the BIDS validator: e.g., a tag of a BIDS release
-      (``"v1.10.0"``), ``"stable"``, ``"latest"``, or the URL of a JSON schema.
-      `None` for the schema the validator is bundled with.
+      The BIDS schema to validate BIDS datasets against: a tag of a BIDS release
+      (e.g., ``"v1.10.0"``), ``"stable"``, ``"latest"``, or the URL of a JSON
+      schema.  It is fetched, cached, and given to both bids-validator-deno and
+      bidsschematools.  If `None`, the schema in the :envvar:`BIDS_SCHEMA`
+      environment variable, if any, else the schema each of them is bundled with.
 
       .. versionadded:: 0.86.0
 

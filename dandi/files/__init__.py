@@ -120,7 +120,8 @@ def find_dandi_files(
         `DandisetMetadataFile` instance.  If false, it is not returned at all
         (unless ``allow_all`` is true).
     :param bids_schema:
-        The BIDS schema to validate the BIDS datasets found against; see
+        The BIDS schema for the BIDS datasets found, to validate them against and
+        to extract the metadata of their assets by; see
         `BIDSDatasetDescriptionAsset.bids_schema`.
     """
 

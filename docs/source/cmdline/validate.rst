@@ -79,18 +79,26 @@ Options
 
 .. option:: --bids-schema <URL-or-tag>
 
-    The BIDS schema for bids-validator-deno_ to validate BIDS datasets against,
-    passed as is as its ``--schema`` option: e.g., a tag of a BIDS release
-    (``v1.10.0``), ``stable``, ``latest``, or the URL of a JSON schema.  By
-    default, the schema bundled with bids-validator-deno is used.  This option
-    can also be set with the :envvar:`DANDI_BIDS_SCHEMA` environment variable.
+    The BIDS schema to validate BIDS datasets against, and to extract the
+    metadata of their assets by: a tag of a BIDS release (e.g., ``v1.10.0``),
+    ``stable``, ``latest`` (the schema of that version of the BIDS
+    specification), or the URL of a JSON schema.  The schema is fetched (a
+    ``file:`` URL is read in place), cached in the user's cache directory, and
+    given to both bids-validator-deno_ and bidsschematools_, so that they use
+    the same schema.  The cached copy of a BIDS release is reused as is; any
+    other is checked for a newer version first, and used as is if that check
+    fails (e.g., offline).  A schema that cannot be obtained fails the command.
 
-    The installed bids-validator-deno has to support the schema: version 3.1.0,
-    e.g., fails with ``v1.9.0``.  A failure to load or use the schema is
-    reported as a ``BIDS.VALIDATOR_ERROR`` error.
+    This option can also be set with the :envvar:`BIDS_SCHEMA` environment
+    variable, which also applies wherever else BIDS datasets are validated or
+    their metadata is extracted (e.g., by ``dandi upload``).  It is not passed
+    on to bids-validator-deno, so it does not override this option there.  By
+    default, each of them uses the schema it is bundled with, and these may
+    differ.
 
-    If its own ``BIDS_SCHEMA`` environment variable is set, bids-validator-deno
-    uses that schema instead, and a warning says so.
+    The installed bids-validator-deno and bidsschematools have to support the
+    schema: bids-validator-deno 3.1.0, e.g., fails with ``v1.9.0``, reported as
+    a ``BIDS.VALIDATOR_ERROR`` error.
 
 .. option:: --load <file>
 
@@ -100,6 +108,7 @@ Options
     paths.
 
 .. _bids-validator-deno: https://pypi.org/project/bids-validator-deno/
+.. _bidsschematools: https://pypi.org/project/bidsschematools/
 .. _DataLad: https://www.datalad.org
 .. _git-annex: https://git-annex.branchable.com
 

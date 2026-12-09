@@ -14,6 +14,7 @@ from packaging.version import parse as parse_ver_str
 from pydantic import DirectoryPath, validate_call
 
 from dandi import get_logger
+from dandi.support.bids_schema import BIDS_SCHEMA_ENV
 from dandi.utils import find_parent_directory_containing
 from dandi.validate._types import (
     Origin,
@@ -131,13 +132,17 @@ def _invoke_validator(args: list[str]) -> CompletedProcess:
     Notes
     -----
     - The text captured in `stdout` and `stderr` can be color encoded
+    - The :envvar:`BIDS_SCHEMA` environment variable is not passed on to the
+      validator, which would let it override the ``--schema`` option
     """
+    env = {k: v for k, v in os.environ.items() if k != BIDS_SCHEMA_ENV}
     try:
         result = run(
             args=[CMD, *args],
             capture_output=True,
             timeout=TIMEOUT,
             text=True,
+            env=env,
         )
     except TimeoutExpired as e:
         raise RuntimeError(
@@ -175,7 +180,8 @@ def bids_validate(
         The BIDS schema to validate against, passed as is as the `--schema` option of
         the BIDS validator: e.g., a tag of a BIDS release (``"v1.10.0"``),
         ``"stable"``, ``"latest"``, or the URL of a JSON schema.  If `None`, the
-        validator uses the schema it is bundled with.
+        validator uses the schema it is bundled with.  The :envvar:`BIDS_SCHEMA`
+        environment variable is not passed on to the validator.
 
         .. versionadded:: 0.86.0
 
@@ -275,15 +281,6 @@ def _bids_validate(
     if recursive:
         conditional_ops.append("--recursive")
     if schema is not None:
-        bids_schema_env = os.environ.get("BIDS_SCHEMA")
-        if bids_schema_env is not None and bids_schema_env != schema:
-            lgr.warning(
-                "%s validates against the BIDS schema in its BIDS_SCHEMA environment "
-                "variable (%r), not the one requested (%r)",
-                CMD,
-                bids_schema_env,
-                schema,
-            )
         conditional_ops.extend(["--schema", schema])
 
     with TemporaryDirectory() as tmp_dir:

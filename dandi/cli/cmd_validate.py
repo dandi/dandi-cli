@@ -179,12 +179,13 @@ def _filter_results(
 @click.option(
     "--bids-schema",
     metavar="URL-OR-TAG",
-    envvar="DANDI_BIDS_SCHEMA",
+    envvar="BIDS_SCHEMA",
     show_envvar=True,
-    help="BIDS schema for bids-validator-deno to validate BIDS datasets against "
-    "(its --schema option): a tag of a BIDS release (e.g., v1.10.0), 'stable', "
-    "'latest', or the URL of a JSON schema.  By default, the schema bundled with "
-    "bids-validator-deno.",
+    help="BIDS schema to validate BIDS datasets against and to extract the metadata "
+    "of their assets by: a tag of a BIDS release (e.g., v1.10.0), 'stable', "
+    "'latest', or the URL of a JSON schema.  It is fetched, cached, and given to "
+    "both bids-validator-deno and bidsschematools.  By default, each of them uses "
+    "the schema it is bundled with.",
 )
 @click.option(
     "--load",

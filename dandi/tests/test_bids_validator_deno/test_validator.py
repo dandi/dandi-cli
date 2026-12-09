@@ -1,5 +1,4 @@
 import json
-import logging
 from pathlib import Path
 from subprocess import CompletedProcess, TimeoutExpired
 from typing import Any, Optional
@@ -498,34 +497,20 @@ class Test_BidsValidate:
         assert cmd[cmd.index("--schema") + 1] == "no-such-schema"
 
     @pytest.mark.ai_generated
-    def test_schema_overridden_by_env(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
+    def test_env_not_passed_on(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """
-        The BIDS_SCHEMA environment variable of the validator overrides the schema
-        requested, which a warning tells, unless they are the same
+        The BIDS_SCHEMA environment variable is not passed on to the validator, in
+        which it would override the --schema option
         """
-
-        def warnings() -> list[str]:
-            return [
-                r.getMessage() for r in caplog.records if r.levelno == logging.WARNING
-            ]
-
-        monkeypatch.setenv("BIDS_SCHEMA", "env-schema")
-        with caplog.at_level(logging.WARNING, logger="dandi"):
-            (result,) = bids_validate(tmp_path, schema="v1.10.0")
-        assert any("'env-schema'" in w and "'v1.10.0'" in w for w in warnings())
-        # The validator failed on the schema in BIDS_SCHEMA, not on the one requested
+        monkeypatch.setenv("BIDS_SCHEMA", "no-such-schema")
+        assert isinstance(_bids_validate(tmp_path), BidsValidationResult)
+        (result,) = bids_validate(tmp_path, schema="another-schema")
         assert result.id == "BIDS.VALIDATOR_ERROR"
-        assert result.message is not None and "env-schema" in result.message
-
-        caplog.clear()
-        with caplog.at_level(logging.WARNING, logger="dandi"):
-            bids_validate(tmp_path, schema="env-schema")
-        assert not any("BIDS_SCHEMA" in w for w in warnings())
+        assert result.message is not None
+        assert "another-schema" in result.message
+        assert "no-such-schema" not in result.message
 
     @pytest.mark.parametrize("ds_name", BIDS_TESTDATA_SELECTION)
     def test_validate_bids_examples(self, ds_name: str, bids_examples: Path) -> None:

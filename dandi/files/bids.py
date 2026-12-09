@@ -32,6 +32,7 @@ from .zarr import ZarrAsset
 from ..consts import ZARR_MIME_TYPE, dandiset_metadata_file
 from ..metadata.core import add_common_metadata, prepare_metadata
 from ..misctypes import Digest
+from ..support.bids_schema import get_bids_schema_path
 from ..validate._types import (
     ORIGIN_VALIDATION_DANDI_LAYOUT,
     MissingFileContent,
@@ -147,10 +148,13 @@ class BIDSDatasetDescriptionAsset(LocalFileAsset):
     #: A list of all other assets in the dataset
     dataset_files: list[BIDSAsset] = field(default_factory=list)
 
-    #: The BIDS schema to validate the dataset against, passed as is as the
-    #: ``--schema`` option of the BIDS validator: e.g., a tag of a BIDS release
-    #: (``"v1.10.0"``), ``"stable"``, ``"latest"``, or the URL of a JSON schema;
-    #: `None` for the schema the validator is bundled with.
+    #: The BIDS schema to validate the dataset against and to extract the metadata
+    #: of its assets by: a tag of a BIDS release (e.g., ``"v1.10.0"``),
+    #: ``"stable"``, ``"latest"``, or the URL of a JSON schema.  It is fetched,
+    #: cached, and given to both bids-validator-deno and bidsschematools (see
+    #: `dandi.support.bids_schema.get_bids_schema_path()`).  If `None`, the
+    #: schema in the :envvar:`BIDS_SCHEMA` environment variable, if any, else
+    #: the schema each of them is bundled with.
     #:
     #: .. versionadded:: 0.86.0
     bids_schema: str | None = None
@@ -221,6 +225,20 @@ class BIDSDatasetDescriptionAsset(LocalFileAsset):
         self._validate()
         return self._validation_bids_version or self.bids_version
 
+    def _get_schema_path(self) -> Path | None:
+        """
+        The path to the local copy of the BIDS schema requested for the dataset, or
+        `None` if none is requested
+
+        Raises
+        ------
+        BIDSSchemaUnavailableError
+            If the requested schema cannot be obtained
+        """
+        # TODO: unify the schema of both validators also when none is requested:
+        #  the schemas they are bundled with may differ, and so may their results.
+        return get_bids_schema_path(self.bids_schema)
+
     def _get_metadata(self) -> None:
         """
         Get metadata for all assets in the dataset
@@ -234,7 +252,9 @@ class BIDSDatasetDescriptionAsset(LocalFileAsset):
 
                 # === Validate the dataset using bidsschematools ===
                 #   This is done to obtain the metadata for each asset in the dataset
-                results = validate_bids(self.bids_root)
+                results = validate_bids(
+                    self.bids_root, schema_path=self._get_schema_path()
+                )
                 # Don't apply eta-reduction to the lambda, as mypy needs to be
                 # assured that defaultdict's argument takes no parameters.
                 self._asset_metadata = defaultdict(
@@ -255,7 +275,11 @@ class BIDSDatasetDescriptionAsset(LocalFileAsset):
 
                 # Obtain BIDS validation results of the entire dataset through the
                 # deno-compiled BIDS validator
-                v_results = bids_validate(self.bids_root, schema=self.bids_schema)
+                schema_path = self._get_schema_path()
+                v_results = bids_validate(
+                    self.bids_root,
+                    schema=schema_path.as_uri() if schema_path is not None else None,
+                )
 
                 # Validation results from the deno BIDS validator with an additional
                 # hint, represented as a `ValidationResult` object, following
