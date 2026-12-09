@@ -47,8 +47,8 @@ def validate_bids(
     ----------
     paths : list(str)
         Paths to validate.
-    devel_debug : bool, optional
-        Whether to trigger debugging in the BIDS validator.
+    schema_version : str, optional
+        Unused.
     schema_path : str or Path, optional
         Path to the BIDS schema (a JSON file) to validate against.  If `None`,
         bidsschematools uses the schema it is bundled with.

@@ -12,8 +12,8 @@ from .. import bids_schema
 from ..bids_schema import get_bids_schema_path
 from ...exceptions import BIDSSchemaUnavailableError
 
-SCHEMA = {"schema_version": "1.2.3", "objects": {}}
-SCHEMA2 = {"schema_version": "1.2.4", "objects": {}}
+SCHEMA = {"schema_version": "1.2.3", "objects": {}, "rules": {}}
+SCHEMA2 = {"schema_version": "1.2.4", "objects": {}, "rules": {}}
 URL = "https://example.com/schema.json"
 
 
@@ -122,14 +122,38 @@ def test_offline_uses_cache(
 
 @pytest.mark.ai_generated
 @responses.activate
+def test_not_schema_uses_cache(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """
+    If the check for a newer version gets something other than a BIDS schema
+    (e.g., a login page of a proxy), the cached copy is used
+    """
+    responses.get(URL, json=SCHEMA)
+    path = get_bids_schema_path(URL)
+    new_process(monkeypatch)
+    responses.replace(responses.GET, URL, body="<html>Log in</html>")
+    with caplog.at_level(logging.WARNING, logger="dandi"):
+        assert get_bids_schema_path(URL) == path
+    assert path is not None
+    assert json.loads(path.read_text()) == SCHEMA
+    assert any(
+        "not valid JSON" in r.getMessage()
+        for r in caplog.records
+        if r.levelno == logging.WARNING
+    )
+
+
+@pytest.mark.ai_generated
+@responses.activate
 @pytest.mark.parametrize(
     "kwargs, match",
     [
         ({"body": requests.ConnectionError("offline")}, "Cannot fetch.*offline"),
         ({"status": 404}, "Cannot fetch.*404"),
         ({"body": "<html>"}, "not valid JSON"),
-        ({"json": {"objects": {}}}, "no 'schema_version'"),
-        ({"json": ["schema_version"]}, "no 'schema_version'"),
+        ({"json": {"objects": {}}}, "has no 'schema_version', 'rules'$"),
+        ({"json": ["schema_version"]}, "not a JSON object"),
     ],
 )
 def test_unavailable(cache_dir: Path, kwargs: dict, match: str) -> None:
@@ -157,12 +181,33 @@ def test_file_url(tmp_path: Path, cache_dir: Path) -> None:
 
 
 @pytest.mark.ai_generated
+def test_file_url_relative(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    A relative ``file:`` URL is taken relative to the current directory, and the
+    path returned is absolute, as it is given to the BIDS validator as a URL
+    """
+    (tmp_path / "rel.json").write_text(json.dumps(SCHEMA))
+    monkeypatch.chdir(tmp_path)
+    path = get_bids_schema_path("file:rel.json")
+    assert path == (tmp_path / "rel.json").resolve()
+    assert path.is_absolute()
+    assert path.as_uri()
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("spec", ["file://rel.json", "file://server/share/s.json"])
+def test_file_url_with_host(spec: str) -> None:
+    with pytest.raises(BIDSSchemaUnavailableError, match="names a host"):
+        get_bids_schema_path(spec)
+
+
+@pytest.mark.ai_generated
 def test_file_url_unavailable(tmp_path: Path) -> None:
     with pytest.raises(BIDSSchemaUnavailableError, match="Cannot read"):
         get_bids_schema_path((tmp_path / "missing.json").as_uri())
     not_schema = tmp_path / "not-schema.json"
-    not_schema.write_text("{}")
-    with pytest.raises(BIDSSchemaUnavailableError, match="no 'schema_version'"):
+    not_schema.write_text('{"schema_version": "1"}')
+    with pytest.raises(BIDSSchemaUnavailableError, match="no 'objects', 'rules'$"):
         get_bids_schema_path(not_schema.as_uri())
 
 

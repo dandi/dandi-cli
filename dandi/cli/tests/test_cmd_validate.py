@@ -1026,13 +1026,15 @@ def tiny_bids_dandiset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """
     monkeypatch.delenv("BIDS_SCHEMA", raising=False)
     monkeypatch.setattr(bids_schema, "_obtained", {})
+    monkeypatch.setattr(bids_schema, "_cache_dir", lambda: tmp_path / "cache")
     ds = tmp_path / "ds"
     ds.mkdir()
     (ds / "dandiset.yaml").write_text("identifier: '000027'\n")
     (ds / "dataset_description.json").write_text(
         json.dumps({"Name": "test", "BIDSVersion": "1.10.0"})
     )
-    (ds / "participants.tsv").write_text("participant_id\nsub-01\n")
+    (ds / "README").write_text("A dataset to test the validation of BIDS datasets\n")
+    (ds / ".bidsignore").write_text("dandiset.yaml\n")
     return ds
 
 
@@ -1131,8 +1133,7 @@ def test_validate_bids_schema_file(
         validate,
         ["--bids-schema", schema_file.resolve().as_uri(), str(tiny_bids_dandiset)],
     )
-    assert "BIDS.VALIDATOR_ERROR" not in r.output
-    assert "SOFTWARE_ERROR" not in r.output
+    assert r.exit_code == 0, r.output
     assert validator_versions == [{schema["schema_version"]}]
     assert bst_schema_paths == [schema_file.resolve()]
     assert bst_versions == [{schema["bids_version"]}]

@@ -82,12 +82,15 @@ Options
     The BIDS schema to validate BIDS datasets against, and to extract the
     metadata of their assets by: a tag of a BIDS release (e.g., ``v1.10.0``),
     ``stable``, ``latest`` (the schema of that version of the BIDS
-    specification), or the URL of a JSON schema.  The schema is fetched (a
-    ``file:`` URL is read in place), cached in the user's cache directory, and
-    given to both bids-validator-deno_ and bidsschematools_, so that they use
-    the same schema.  The cached copy of a BIDS release is reused as is; any
-    other is checked for a newer version first, and used as is if that check
-    fails (e.g., offline).  A schema that cannot be obtained fails the command.
+    specification), or the URL of a JSON schema (a local file as
+    ``file:///<absolute path>``).  The schema is fetched (a ``file:`` URL is
+    read in place), cached in the user's cache directory (e.g.,
+    ``~/.cache/dandi-cli/bids-schemas/`` on Linux), and given to both
+    bids-validator-deno_ and bidsschematools_, so that they use the same
+    schema.  The cached copy of a schema requested by the tag of a BIDS release
+    is reused as is (delete it to have it fetched anew); any other is checked
+    for a newer version first, and used as is if that check fails (e.g.,
+    offline).  A schema that cannot be obtained fails the command.
 
     This option can also be set with the :envvar:`BIDS_SCHEMA` environment
     variable, which also applies wherever else BIDS datasets are validated or
@@ -97,8 +100,10 @@ Options
     differ.
 
     The installed bids-validator-deno and bidsschematools have to support the
-    schema: bids-validator-deno 3.1.0, e.g., fails with ``v1.9.0``, reported as
-    a ``BIDS.VALIDATOR_ERROR`` error.
+    schema.  A failure of bids-validator-deno (version 3.1.0, e.g., fails with
+    ``v1.9.0``) is reported as a ``BIDS.VALIDATOR_ERROR`` error, and one of
+    bidsschematools as a ``dandi.SOFTWARE_ERROR`` error for each asset whose
+    metadata it fails to extract.
 
 .. option:: --load <file>
 

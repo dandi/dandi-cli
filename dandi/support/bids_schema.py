@@ -41,6 +41,9 @@ TIMEOUT = 60
 _RELEASE_TAG = re.compile(r"v\d+\.\d+\.\d+")
 _TAG_URL = "https://bids-specification.readthedocs.io/en/{}/schema.json"
 
+# Keys that a BIDS schema has, and that the validators use
+_SCHEMA_KEYS = ("schema_version", "objects", "rules")
+
 # The local copy of each BIDS schema requested in this process, or why it could
 # not be obtained, so that each is fetched (or found missing) only once
 _obtained: dict[str, Path | str] = {}
@@ -56,11 +59,12 @@ def get_bids_schema_path(bids_schema: str | None = None) -> Path | None:
     The schema is requested as a tag of a BIDS release (e.g., ``"v1.10.0"``),
     ``"stable"``, ``"latest"`` (the schema of that version of the BIDS
     specification, as bids-validator-deno takes these tags), or the URL of a JSON
-    schema.  A ``file:`` URL is used in place; any other is fetched,
-    cached in the user's cache directory, and, unless it is the URL of a BIDS
-    release, checked for a newer version (an ETag/Last-Modified revalidation)
-    the first time it is requested in the process.  If that check fails (e.g.,
-    offline), the cached copy is used.
+    schema.  A ``file:`` URL is used in place; any other is fetched and cached
+    in the user's cache directory.  Unless the schema is requested by the tag of
+    a BIDS release, a cached copy is checked for a newer version (an
+    ETag/Last-Modified revalidation); if that check fails (e.g., offline), the
+    cached copy is used.  What a schema request comes to, a failure included,
+    is remembered for the rest of the process.
 
     Returns
     -------
@@ -92,7 +96,13 @@ def _obtain(spec: str) -> Path:
     url = _TAG_URL.format(spec) if _is_tag(spec) else spec
     parsed = urlparse(url)
     if parsed.scheme == "file":
-        path = Path(url2pathname(parsed.path))
+        if parsed.netloc not in ("", "localhost"):
+            raise BIDSSchemaUnavailableError(
+                f"BIDS schema {spec!r} names a host ({parsed.netloc!r}); a local "
+                f"file is given as file:///<absolute path>"
+            )
+        # Absolute, as it is given to bids-validator-deno as a URL
+        path = Path(url2pathname(parsed.path)).resolve()
         try:
             content = path.read_bytes()
         except OSError as e:
@@ -105,7 +115,7 @@ def _obtain(spec: str) -> Path:
         return _fetch(url, spec, revalidate=not _RELEASE_TAG.fullmatch(spec))
     raise BIDSSchemaUnavailableError(
         f"BIDS schema {spec!r} is neither a tag (e.g., 'v1.10.0', 'stable', "
-        f"'latest') nor a URL"
+        f"'latest') nor a URL (a local file is given as a file: URL)"
     )
 
 
@@ -137,7 +147,9 @@ def _fetch(url: str, spec: str, revalidate: bool) -> Path:
     try:
         r = requests.get(url, headers=headers, timeout=TIMEOUT)
         r.raise_for_status()
-    except requests.RequestException as e:
+        if r.status_code != 304:
+            _check_schema(r.content, spec)
+    except (requests.RequestException, BIDSSchemaUnavailableError) as e:
         if path.exists():
             lgr.warning(
                 "Cannot check %s for a newer BIDS schema (%s); using the copy cached "
@@ -147,6 +159,8 @@ def _fetch(url: str, spec: str, revalidate: bool) -> Path:
                 path,
             )
             return path
+        if isinstance(e, BIDSSchemaUnavailableError):
+            raise
         src = "" if url == spec else f" from {url}"
         raise BIDSSchemaUnavailableError(
             f"Cannot fetch BIDS schema {spec!r}{src}: {e}"
@@ -154,7 +168,6 @@ def _fetch(url: str, spec: str, revalidate: bool) -> Path:
     if r.status_code == 304:
         lgr.debug("BIDS schema at %s is unchanged; using %s", url, path)
         return path
-    _check_schema(r.content, spec)
     cache_dir.mkdir(parents=True, exist_ok=True)
     _write_atomically(path, r.content)
     meta = {
@@ -180,9 +193,14 @@ def _check_schema(content: bytes, spec: str) -> None:
         raise BIDSSchemaUnavailableError(
             f"BIDS schema {spec!r} is not valid JSON: {e}"
         ) from e
-    if not isinstance(schema, dict) or "schema_version" not in schema:
+    if not isinstance(schema, dict):
         raise BIDSSchemaUnavailableError(
-            f"BIDS schema {spec!r} is not a BIDS schema: it has no 'schema_version'"
+            f"BIDS schema {spec!r} is not a BIDS schema: not a JSON object"
+        )
+    if missing := [k for k in _SCHEMA_KEYS if k not in schema]:
+        raise BIDSSchemaUnavailableError(
+            f"BIDS schema {spec!r} is not a BIDS schema: it has no "
+            + ", ".join(map(repr, missing))
         )
 
 
