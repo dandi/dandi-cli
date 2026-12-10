@@ -1,0 +1,201 @@
+{
+  "format": 1,
+  "source": {
+    "ontology": "http://purl.obolibrary.org/obo/ncbitaxon.owl",
+    "release": "2026-11-09",
+    "service": "https://www.ebi.ac.uk/ols4",
+    "retrieved": "2026-12-10"
+  },
+  "terms": {
+    "http://purl.obolibrary.org/obo/NCBITaxon_6239": {
+      "name": "Caenorhabditis elegans - Roundworm",
+      "name_from": "curated",
+      "prefix": "caenorhabditis",
+      "common_names": [
+        "c. elegans",
+        "caenorhabditis elegans"
+      ]
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_6728": {
+      "name": "Procambarus clarkii - Red swamp crayfish",
+      "name_from": "archive"
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_7227": {
+      "name": "Drosophila melanogaster - Fruit fly",
+      "name_from": "curated",
+      "common_names": [
+        "melanogaster",
+        "fruit fly"
+      ]
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_7228": {
+      "name": "Drosophila mettleri",
+      "name_from": "archive"
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_7234": {
+      "name": "Drosophila persimilis",
+      "name_from": "archive"
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_7460": {
+      "name": "Apis mellifera - Honey bee",
+      "name_from": "archive"
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_7955": {
+      "name": "Danio rerio - Zebra fish",
+      "name_from": "curated",
+      "common_names": [
+        "danio",
+        "zebrafish",
+        "zebra fish"
+      ]
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_9483": {
+      "name": "Callithrix jacchus - Common marmoset",
+      "name_from": "curated",
+      "common_names": [
+        "jacchus"
+      ]
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_9541": {
+      "name": "Macaca fascicularis - Cynomolgus monkeys",
+      "name_from": "archive"
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_9544": {
+      "name": "Macaca mulatta - Rhesus monkey",
+      "name_from": "curated",
+      "common_names": [
+        "mulatta",
+        "rhesus"
+      ]
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_9545": {
+      "name": "Macaca nemestrina - Pig-tailed macaque",
+      "name_from": "curated",
+      "common_names": [
+        "pig-tailed macaque",
+        "pigtail monkey",
+        "pigtail macaque"
+      ]
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_9548": {
+      "name": "Macaca radiata - Bonnet macaque",
+      "name_from": "curated",
+      "common_names": [
+        "bonnet macaque",
+        "bonnet monkey",
+        "radiata"
+      ]
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_9606": {
+      "name": "Homo sapiens - Human",
+      "name_from": "curated",
+      "prefix": "homo",
+      "common_names": [
+        "human"
+      ]
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_9615": {
+      "name": "Canis lupus familiaris - Dog",
+      "name_from": "archive"
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_9669": {
+      "name": "Mustela putorius furo - Domestic ferret",
+      "name_from": "ontology",
+      "common_names": [
+        "ferret",
+        "mustela furo"
+      ]
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_9685": {
+      "name": "Felis catus - Cat",
+      "name_from": "archive"
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_9825": {
+      "name": "Sus scrofa domesticus - Domestic pig",
+      "name_from": "archive"
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_9913": {
+      "name": "Bos taurus - Cattle",
+      "name_from": "archive"
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_9986": {
+      "name": "Oryctolagus cuniculus - Rabbits",
+      "name_from": "archive"
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_10029": {
+      "name": "Cricetulus griseus - Cricetulus aureus",
+      "name_from": "archive"
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_10047": {
+      "name": "Meriones unguiculatus - Mongolian gerbil",
+      "name_from": "curated",
+      "common_names": [
+        "mongolian gerbil",
+        "mongolian jird"
+      ]
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_10090": {
+      "name": "Mus musculus - House mouse",
+      "name_from": "curated",
+      "prefix": "mus",
+      "common_names": [
+        "mouse"
+      ]
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_10116": {
+      "name": "Rattus norvegicus - Norway rat",
+      "name_from": "curated",
+      "common_names": [
+        "brown rat",
+        "rat",
+        "norvegicus"
+      ]
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_10117": {
+      "name": "Rattus rattus - Black rat",
+      "name_from": "curated",
+      "common_names": [
+        "rattus rattus"
+      ]
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_27679": {
+      "name": "Saimiri boliviensis - Bolivian squirrel monkey",
+      "name_from": "archive"
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_28584": {
+      "name": "Drosophila suzukii",
+      "name_from": "archive"
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_30207": {
+      "name": "Polistes fuscatus - Common paper wasp",
+      "name_from": "curated",
+      "common_names": [
+        "common paper wasp"
+      ]
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_32644": {
+      "name": "Unidentified",
+      "name_from": "archive"
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_59729": {
+      "name": "Taeniopygia guttata - Zebra finch",
+      "name_from": "archive"
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_79684": {
+      "name": "Microtus ochrogaster - Prairie voles",
+      "name_from": "archive"
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_377586": {
+      "name": "Drosophila mojavensis mojavensis",
+      "name_from": "archive"
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_943926": {
+      "name": "Drosophila mojavensis wrigleyi - Drosophila mojavensis ssp. 'wrigleyi'",
+      "name_from": "archive"
+    },
+    "http://purl.obolibrary.org/obo/NCBITaxon_2015173": {
+      "name": "Ooceraea biroi - Clonal raider ant",
+      "name_from": "archive"
+    }
+  }
+}

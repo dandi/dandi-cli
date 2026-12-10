@@ -146,9 +146,12 @@ dandi/
     bases.py        # DandiFile hierarchy (LocalAsset, NWBAsset, …)
     bids.py         # BIDS-specific file types (NWBBIDSAsset, …)
     zarr.py         # Zarr archive handling (ZarrAsset, LocalZarrEntry)
+  data/             # Data files bundled with dandi-cli
+    vocab/          # Registries of ontology terms (ncbitaxon.json: species)
   metadata/         # Metadata extraction
     core.py         # Entry points for metadata extraction
     nwb.py          # NWB-specific extraction via PyNWB
+    terms.py        # Ontology terms looked up online (OLS), and failures
     util.py         # get_metadata(), field extraction, caching
   validate/         # Validation engine
     _types.py       # ValidationResult, Severity, Scope, Standard enums
@@ -208,6 +211,34 @@ dandi/
 - `Dandiset` (`dandiset.py`) — local dandiset representation wrapping
   `dandiset.yaml`
 - `DandiInstance` (`consts.py`) — frozen dataclass for known archive instances
+
+### Species and other ontology terms
+
+Species are recognized without network access from the registry bundled in
+`dandi/data/vocab/ncbitaxon.json` (loaded as `species_map` in
+`metadata/util.py`).  An NCBITaxon IRI not in it is looked up in the
+[Ontology Lookup Service](https://www.ebi.ac.uk/ols4) by
+`metadata.terms.lookup_term()`:
+
+- A lookup never raises.  If it fails, the species gets its IRI for a name
+  and the failure is recorded for the rest of the process: `NOT_FOUND` (no
+  such term, or an obsolete one) for good, `UNVERIFIED` (OLS unreachable, or
+  answering with a server error or something unexpected) for
+  `UNVERIFIED_RETRY_AFTER` seconds.
+- Code that sends metadata to the archive must refuse metadata with such
+  terms, which `find_unresolved_terms()` finds: `upload()` and
+  `service-scripts reextract-metadata` do.  `dandi validate --schema` reports
+  them as `DANDI.TERM_NOT_FOUND` (error) or `DANDI.TERM_UNVERIFIED` (warning).
+- Each IRI has one name, however it is given.  A registry entry's `name_from`
+  says where its name comes from: `curated` (the species listed before the
+  registry existed), `ontology` (made by `ncbitaxon_name()`, as for an IRI
+  looked up), or `archive` (as the archive already stores it, so that the
+  species does not get a second name there).  Add a species with the name the
+  archive has for it, if any, and otherwise with `ncbitaxon_name()`'s.
+- Free text (`"mouse"`, `"Mus musculus"`) is matched against the registry
+  only, never looked up.
+- `test_species_map_against_ontology` (marked `obolibrary`) checks that no
+  registry term has become obsolete and that `ontology` names are current.
 
 ## Code style conventions
 
@@ -373,7 +404,8 @@ Examples in the code (links are to the 0.81.0 release):
 ### pytest markers
 
 - `@pytest.mark.integration` — tests requiring a running archive instance
-- `@pytest.mark.obolibrary` — tests hitting the OBO ontology library
+- `@pytest.mark.obolibrary` — tests querying an online ontology service
+  (OLS); other tests look ontology terms up with the `fake_ols` fixture
 - `@pytest.mark.flaky` — known-flaky tests
 - `@pytest.mark.ai_generated` — **mandatory** on any test written with AI
   assistance
@@ -388,6 +420,7 @@ New markers must be registered in `pytest_configure()` in
 - `new_dandiset()` — creates a fresh dandiset on the test instance
 - `publish_dandiset()` — publishes a dandiset version
 - `capture_all_logs` — autouse; sets DEBUG level for `dandi` logger
+- `fake_ols` — looks ontology terms up in a `FakeOLS` instead of online
 
 ### Test organization
 

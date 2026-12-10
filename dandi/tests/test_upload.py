@@ -22,7 +22,7 @@ import zarr
 
 from dandi.tests.test_bids_validator_deno.test_validator import mock_bids_validate
 
-from .fixtures import SampleDandiset, bulk_delete_supported, sweep_embargo
+from .fixtures import FakeOLS, SampleDandiset, bulk_delete_supported, sweep_embargo
 from .test_helpers import assert_dirtrees_eq, make_zarr_pending
 from .. import dandiapi
 from ..consts import (
@@ -45,6 +45,8 @@ from ..exceptions import BulkDeleteUnsupportedError, NotFoundError, UploadError
 from ..files import LocalFileAsset
 from ..files import zarr as zarr_files
 from ..files.zarr import ZarrAsset
+from ..metadata import terms
+from ..metadata.terms import TermStatus
 from ..pynwb_utils import make_nwb_file
 from ..upload import UploadExisting, UploadValidation
 from ..utils import list_paths, yaml_dump
@@ -543,6 +545,43 @@ def test_upload_invalid_metadata(
         new_dandiset.upload()
     with pytest.raises(NotFoundError):
         new_dandiset.dandiset.get_asset_by_path("broken.nwb")
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("status", [TermStatus.UNVERIFIED, TermStatus.NOT_FOUND])
+def test_upload_unresolved_species(
+    new_dandiset: SampleDandiset,
+    simple1_nwb_metadata: dict[str, Any],
+    fake_ols: FakeOLS,
+    status: TermStatus,
+) -> None:
+    # A species IRI that is not in species_map and cannot be looked up must not
+    # reach the archive with the IRI for a name
+    iri = "http://purl.obolibrary.org/obo/NCBITaxon_1234175"
+    fake_ols.add_failure(iri, status, "test failure")
+    (new_dandiset.dspath / "sub-1").mkdir()
+    make_nwb_file(
+        new_dandiset.dspath / "sub-1" / "sub-1.nwb",
+        subject=pynwb.file.Subject(subject_id="1", age="P30D", sex="M", species=iri),
+        **simple1_nwb_metadata,
+    )
+    with pytest.raises(
+        UploadError, match=f"Ontology terms could not be resolved: {iri}"
+    ):
+        new_dandiset.upload()
+    with pytest.raises(NotFoundError):
+        new_dandiset.dandiset.get_asset_by_path("sub-1/sub-1.nwb")
+    # Once the term can be looked up (here: in a new process), it is uploaded
+    terms._reset()
+    fake_ols.add_term(iri, "Cyperus bulbosus")
+    new_dandiset.upload()
+    asset = new_dandiset.dandiset.get_asset_by_path("sub-1/sub-1.nwb")
+    (participant,) = asset.get_raw_metadata()["wasAttributedTo"]
+    assert participant["species"] == {
+        "identifier": iri,
+        "name": "Cyperus bulbosus",
+        "schemaKey": "SpeciesType",
+    }
 
 
 def test_upload_zarr(new_dandiset: SampleDandiset) -> None:
