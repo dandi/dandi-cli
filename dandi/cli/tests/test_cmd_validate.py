@@ -1133,7 +1133,10 @@ def test_validate_bids_schema_file(
         validate,
         ["--bids-schema", schema_file.resolve().as_uri(), str(tiny_bids_dandiset)],
     )
-    assert r.exit_code == 0, r.output
+    # Not the exit code: whether the lack of subjects is an error is up to the
+    # schema, i.e., to the version of bidsschematools it comes from
+    assert "VALIDATOR_ERROR" not in r.output, r.output
+    assert "SOFTWARE_ERROR" not in r.output, r.output
     assert validator_versions == [{schema["schema_version"]}]
     assert bst_schema_paths == [schema_file.resolve()]
     assert bst_versions == [{schema["bids_version"]}]

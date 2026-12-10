@@ -450,8 +450,7 @@ class Test_BidsValidate:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """
-        The schema is passed to the validator as is, and the validator validates
-        against it
+        The validator is given the URL of a local schema, and validates against it
         """
         monkeypatch.delenv("BIDS_SCHEMA", raising=False)
         dataset = tmp_path / "dataset"

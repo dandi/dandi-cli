@@ -43,7 +43,8 @@ classifiers = [
     "Topic :: Scientific/Engineering",
 ]
 dependencies = [
-    "bidsschematools ~= 1.0",
+    # 1.0.7: load_schema() takes a JSON file, as --bids-schema needs
+    "bidsschematools ~= 1.0, >= 1.0.7",
     "bids-validator-deno >= 2.0.5",
     "click >= 8.2",
     "click-didyoumean >= 0.3.1",

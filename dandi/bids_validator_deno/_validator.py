@@ -179,9 +179,11 @@ def bids_validate(
     schema : Optional[str]
         The BIDS schema to validate against, passed as is as the `--schema` option of
         the BIDS validator: e.g., a tag of a BIDS release (``"v1.10.0"``),
-        ``"stable"``, ``"latest"``, or the URL of a JSON schema.  If `None`, the
-        validator uses the schema it is bundled with.  The :envvar:`BIDS_SCHEMA`
-        environment variable is not passed on to the validator.
+        ``"stable"``, ``"latest"``, or the URL of a JSON schema.  (dandi itself
+        gives it the ``file:`` URL of its local copy of the requested schema; see
+        `dandi.support.bids_schema`.)  If `None`, the validator uses the schema it
+        is bundled with.  The :envvar:`BIDS_SCHEMA` environment variable is not
+        passed on to the validator.
 
         .. versionadded:: 0.86.0
 

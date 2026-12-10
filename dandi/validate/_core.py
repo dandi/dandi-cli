@@ -196,11 +196,12 @@ def validate(
       ``skip`` skips the file with a warning, ``only-non-data`` skips
       content-dependent validators but still validates path layout.
     bids_schema : str | None
-      The BIDS schema to validate BIDS datasets against: a tag of a BIDS release
-      (e.g., ``"v1.10.0"``), ``"stable"``, ``"latest"``, or the URL of a JSON
-      schema.  It is fetched, cached, and given to both bids-validator-deno and
-      bidsschematools.  If `None`, the schema in the :envvar:`BIDS_SCHEMA`
-      environment variable, if any, else the schema each of them is bundled with.
+      The BIDS schema to validate BIDS datasets against and to extract the
+      metadata of their assets by: a tag of a BIDS release (e.g., ``"v1.10.0"``),
+      ``"stable"``, ``"latest"``, or the URL of a JSON schema.  It is fetched,
+      cached, and given to both bids-validator-deno and bidsschematools.  If
+      `None`, the schema in the :envvar:`BIDS_SCHEMA` environment variable, if
+      any, else the schema each of them is bundled with.
 
       .. versionadded:: 0.86.0
 
