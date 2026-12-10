@@ -32,7 +32,7 @@ from dandi.dandiapi import (
     set_asset_schema_key,
 )
 from dandi.metadata.core import get_default_metadata
-from dandi.metadata.terms import TermStatus, find_unresolved_terms
+from dandi.metadata.terms import TermStatus, check_terms_resolved, find_unresolved_terms
 from dandi.misctypes import DUMMY_DANDI_ETAG, Digest, LocalReadableFile, P
 from dandi.utils import post_upload_size_check, pre_upload_size_check, yaml_load
 from dandi.validate._types import (
@@ -430,6 +430,7 @@ class LocalFileAsset(LocalAsset):
         # Avoid heavy import by importing within function:
         from dandi.support.digests import get_dandietag
 
+        check_terms_resolved(metadata)
         asset_path = metadata.setdefault("path", self.path)
         set_asset_schema_key(metadata)
         client = dandiset.client

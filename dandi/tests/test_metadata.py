@@ -39,8 +39,6 @@ from pynwb import NWBHDF5IO, NWBFile, TimeSeries
 from pynwb.file import Subject
 import pytest
 from pytest_mock import MockerFixture
-import requests
-import responses
 from semantic_version import Version
 
 from .fixtures import FakeOLS, SampleDandiset
@@ -1170,43 +1168,6 @@ def test_species_ferret(monkeypatch: pytest.MonkeyPatch, species: str) -> None:
 
 
 @pytest.mark.ai_generated
-@responses.activate
-@pytest.mark.parametrize(
-    "error",
-    [
-        requests.exceptions.ConnectionError("no network"),
-        requests.exceptions.ReadTimeout("too slow"),
-    ],
-    ids=["connection-error", "timeout"],
-)
-def test_species_unknown_iri_lookup_fails(
-    monkeypatch: pytest.MonkeyPatch, error: Exception
-) -> None:
-    # An NCBITaxon IRI not in species_map whose label cannot be looked up
-    # still gets a name, as dandischema requires one, and is reported as not
-    # verified.  requests raises its own ConnectionError, which is not the
-    # builtin one that the lookup used to catch.
-    monkeypatch.setattr(terms, "OLS_RETRY_WAIT", 0)
-    terms._reset()
-    iri = "http://purl.obolibrary.org/obo/NCBITaxon_999999999"
-    responses.add(
-        responses.GET, f"{terms.OLS_API_URL}/ontologies/ncbitaxon/terms", body=error
-    )
-    species_rec = extract_species({"species": iri})
-    assert species_rec is not None
-    assert str(species_rec.identifier) == iri
-    assert species_rec.name == iri
-    assert len(responses.calls) == terms.OLS_ATTEMPTS
-    (unresolved,) = find_unresolved_terms(
-        {"species": species_rec.model_dump(mode="json")}
-    )
-    assert unresolved.iri == iri
-    assert unresolved.status is TermStatus.UNVERIFIED
-    assert type(error).__name__ in unresolved.reason
-    terms._reset()
-
-
-@pytest.mark.ai_generated
 @pytest.mark.parametrize(
     "species",
     [
@@ -1469,6 +1430,19 @@ def test_species_registry_file() -> None:
             '{"name": "Y", "name_from": "curated"}}}',
             "duplicate keys",
         ),
+        ('{"format": 1}', "no 'terms' mapping"),
+        ("[]", "unsupported format None"),
+        (
+            '{"format": 1, "terms": {"http://purl.obolibrary.org/obo/NCBITaxon_1": "X"}}',
+            "invalid entry",
+        ),
+        (
+            '{"format": 1, "terms": {"http://purl.obolibrary.org/obo/NCBITaxon_1": '
+            '{"name": "X", "name_from": "curated"}, '
+            '"http://purl.obolibrary.org/obo/NCBITaxon_2": '
+            '{"name": "X", "name_from": "archive"}}}',
+            r"names given to more than one species: \['X'\]",
+        ),
         (
             '{"format": 1, "terms": {"http://purl.obolibrary.org/obo/NCBITaxon_1": '
             '{"name": "X - ", "name_from": "curated"}}}',
@@ -1537,6 +1511,8 @@ def test_load_species_registry(tmp_path: Path) -> None:
             (("DNA-virus host", "genbank common name"),),
             "Gallus gallus - DNA-virus host",
         ),
+        # OLS's suffix telling homonyms apart is left out
+        ("Mus <genus>", (("mice", "genbank common name"),), "Mus - Mice"),
         # a blank GenBank common name is ignored
         ("Gallus gallus", ((" ", "genbank common name"),), "Gallus gallus"),
     ],

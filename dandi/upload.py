@@ -47,7 +47,7 @@ from .files import (
     LocalDirectoryAsset,
     ZarrAsset,
 )
-from .metadata.terms import describe_unresolved_terms, find_unresolved_terms
+from .metadata.terms import check_terms_resolved
 from .misctypes import Digest
 from .support import pyout as pyouts
 from .support.pyout import naturalsize
@@ -449,14 +449,9 @@ def upload(
                         "Verify the file format is correct and supported."
                     )
                 # Metadata from failed lookups of ontology terms has the terms'
-                # IRIs for their names; the archive must not get those
-                if unresolved := find_unresolved_terms(metadata):
-                    raise UploadError(
-                        "Ontology terms could not be resolved: "
-                        f"{describe_unresolved_terms(unresolved)}.  Fix a term "
-                        "that was not found; for one that could not be "
-                        "verified, try again later."
-                    )
+                # IRIs for their names; the archive must not get those.
+                # (`iter_upload()` checks this too, for other callers.)
+                check_terms_resolved(metadata)
 
                 #
                 # Upload file

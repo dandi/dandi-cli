@@ -7,8 +7,8 @@ dandi-cli (such as :file:`dandi/data/vocab/ncbitaxon.json`) is looked up in the
 fails does not raise: the extractor uses the IRI as the term's name, and the
 failure is recorded, as one of the `TermStatus` values, for the rest of the
 process.  Code that sends metadata to the archive finds the terms that were not
-resolved with `find_unresolved_terms()`, and refuses the metadata if there are
-any; ``dandi validate --schema`` reports them.
+resolved with `find_unresolved_terms()`: uploading refuses metadata with any
+(`check_terms_resolved()`), and ``dandi validate --schema`` reports them.
 """
 
 from __future__ import annotations
@@ -24,17 +24,18 @@ from pydantic import BaseModel
 import requests
 
 from .. import get_logger
+from ..exceptions import UnresolvedTermsError
 
 lgr = get_logger()
 
 #: The base URL of the API of the Ontology Lookup Service
 OLS_API_URL = "https://www.ebi.ac.uk/ols4/api"
 
-#: Seconds to wait for a response from OLS
-OLS_TIMEOUT = 30
+#: Seconds to wait for a connection to OLS, and for each read of its response
+OLS_TIMEOUT = 10
 
-#: How many times to ask OLS when it cannot be reached or answers with a
-#: server error
+#: How many times to ask OLS when it cannot be reached, answers with a server
+#: error, or asks to slow down (429)
 OLS_ATTEMPTS = 2
 
 #: Seconds to wait before asking OLS again
@@ -86,7 +87,7 @@ class UnresolvedTerm:
     reason: str
 
 
-@dataclass
+@dataclass(frozen=True)
 class _Failure:
     term: UnresolvedTerm
     #: When the lookup failed, as `time.monotonic()`
@@ -100,6 +101,17 @@ class _Failure:
 _resolved: dict[str, OntologyTerm] = {}
 _failed: dict[str, _Failure] = {}
 _lock = Lock()
+# One lock per IRI, so that threads looking the same term up (e.g., uploading
+# files of the same species) wait for one lookup instead of each making one
+_iri_locks: dict[str, Lock] = {}
+
+#: What may help with a term that an ontology does not have, by ontology
+_NOT_FOUND_HINTS = {
+    "ncbitaxon": (
+        "an old NCBI Taxonomy ID may have been merged into another, which NCBI "
+        "Taxonomy tells"
+    ),
+}
 
 
 def lookup_term(ontology: str, iri: str) -> OntologyTerm | None:
@@ -108,8 +120,8 @@ def lookup_term(ontology: str, iri: str) -> OntologyTerm | None:
 
     What comes of a lookup is remembered for the rest of the process, except
     that a term that could not be verified is looked up again once
-    `UNVERIFIED_RETRY_AFTER` seconds have passed.  A failed lookup is logged
-    (once per IRI) as a warning.
+    `UNVERIFIED_RETRY_AFTER` seconds have passed.  Concurrent lookups of the
+    same term wait for one query.  Each failed query is logged as a warning.
 
     Parameters
     ----------
@@ -125,20 +137,23 @@ def lookup_term(ontology: str, iri: str) -> OntologyTerm | None:
         then says why
     """
     with _lock:
-        if (term := _resolved.get(iri)) is not None:
-            return term
-        failure = _failed.get(iri)
-        if failure is not None and (
-            failure.term.status is TermStatus.NOT_FOUND
-            or time.monotonic() - failure.when < UNVERIFIED_RETRY_AFTER
-        ):
-            return None
-    result = _query_ols(ontology, iri)
-    with _lock:
-        if isinstance(result, OntologyTerm):
-            _resolved[iri] = result
-            return result
-        _failed[iri] = _Failure(result, time.monotonic())
+        iri_lock = _iri_locks.setdefault(iri, Lock())
+    with iri_lock:
+        with _lock:
+            if (term := _resolved.get(iri)) is not None:
+                return term
+            failure = _failed.get(iri)
+            if failure is not None and (
+                failure.term.status is TermStatus.NOT_FOUND
+                or time.monotonic() - failure.when < UNVERIFIED_RETRY_AFTER
+            ):
+                return None
+        result = _query_ols(ontology, iri)
+        with _lock:
+            if isinstance(result, OntologyTerm):
+                _resolved[iri] = result
+                return result
+            _failed[iri] = _Failure(result, time.monotonic())
     if result.status is TermStatus.NOT_FOUND:
         lgr.warning("Ontology term %s was not found: %s", iri, result.reason)
     else:
@@ -201,6 +216,22 @@ def describe_unresolved_terms(terms: list[UnresolvedTerm]) -> str:
     return "; ".join(f"{t.iri} {t.status.value} ({t.reason})" for t in terms)
 
 
+def check_terms_resolved(metadata: BaseModel | dict[str, Any]) -> None:
+    """
+    Raise `~dandi.exceptions.UnresolvedTermsError` if ``metadata`` has ontology
+    terms that could not be resolved (see `find_unresolved_terms()`)
+
+    This is called before any metadata is uploaded to the archive.
+    """
+    if unresolved := find_unresolved_terms(metadata):
+        raise UnresolvedTermsError(
+            "Ontology terms could not be resolved: "
+            f"{describe_unresolved_terms(unresolved)}.  Correct a term that was "
+            "not found; try again later for one that could not be verified.",
+            unresolved,
+        )
+
+
 def _iter_records(value: Any) -> Iterator[dict[str, Any]]:
     if isinstance(value, dict):
         yield value
@@ -222,7 +253,7 @@ def _query_ols(ontology: str, iri: str) -> OntologyTerm | UnresolvedTerm:
         except requests.RequestException as e:
             error = f"{type(e).__name__}: {e}"
             continue
-        if r.status_code >= 500:
+        if r.status_code >= 500 or r.status_code == 429:
             error = f"OLS answered {r.status_code} {r.reason}"
             continue
         break
@@ -230,7 +261,7 @@ def _query_ols(ontology: str, iri: str) -> OntologyTerm | UnresolvedTerm:
         assert error is not None
         return UnresolvedTerm(iri, TermStatus.UNVERIFIED, error)
     if r.status_code == 404:
-        return UnresolvedTerm(iri, TermStatus.NOT_FOUND, f"no such term in {ontology}")
+        return _not_found(ontology, iri)
     try:
         r.raise_for_status()
         terms = r.json()["_embedded"]["terms"]
@@ -238,20 +269,32 @@ def _query_ols(ontology: str, iri: str) -> OntologyTerm | UnresolvedTerm:
         label = data["label"]
         if not isinstance(label, str) or not label.strip():
             raise ValueError(f"label {label!r}")
+        # A synonym in a form not understood may be the common name, and a
+        # name made without it would differ from the one made with it
+        raw_synonyms = data.get("obo_synonym") or []
+        if not isinstance(raw_synonyms, list) or not all(
+            isinstance(s, dict) and isinstance(s.get("name"), str) for s in raw_synonyms
+        ):
+            raise TypeError(f"obo_synonym {raw_synonyms!r}")
         synonyms = tuple(
-            (s["name"], s.get("type"))
-            for s in data.get("obo_synonym") or []
-            if isinstance(s.get("name"), str)
+            (s["name"], s.get("type") if isinstance(s.get("type"), str) else None)
+            for s in raw_synonyms
         )
     except StopIteration:
-        return UnresolvedTerm(iri, TermStatus.NOT_FOUND, f"no such term in {ontology}")
-    except (requests.RequestException, ValueError, LookupError, TypeError) as e:
+        return _not_found(ontology, iri)
+    except (
+        requests.RequestException,
+        ValueError,
+        LookupError,
+        TypeError,
+        AttributeError,
+    ) as e:
         return UnresolvedTerm(
             iri,
             TermStatus.UNVERIFIED,
             f"unexpected response from OLS: {type(e).__name__}: {e}",
         )
-    if data.get("is_obsolete"):
+    if data.get("is_obsolete") is True:
         reason = f"obsolete in {ontology}"
         if replaced_by := data.get("term_replaced_by"):
             reason += f"; replaced by {replaced_by}"
@@ -259,8 +302,16 @@ def _query_ols(ontology: str, iri: str) -> OntologyTerm | UnresolvedTerm:
     return OntologyTerm(iri=iri, label=label.strip(), synonyms=synonyms)
 
 
+def _not_found(ontology: str, iri: str) -> UnresolvedTerm:
+    reason = f"no such term in {ontology}"
+    if hint := _NOT_FOUND_HINTS.get(ontology):
+        reason += f"; {hint}"
+    return UnresolvedTerm(iri, TermStatus.NOT_FOUND, reason)
+
+
 def _reset() -> None:
     """Forget the lookups made so far; for tests"""
     with _lock:
         _resolved.clear()
         _failed.clear()
+        _iri_locks.clear()

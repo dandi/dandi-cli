@@ -552,16 +552,21 @@ def _load_species_registry(path: Path = SPECIES_REGISTRY_PATH) -> list[SpeciesRe
     data = json.loads(
         path.read_text(encoding="utf-8"), object_pairs_hook=no_duplicate_keys
     )
-    if data.get("format") != 1:
-        raise ValueError(f"{path}: unsupported format {data.get('format')!r}")
+    if not isinstance(data, dict) or data.get("format") != 1:
+        fmt = data.get("format") if isinstance(data, dict) else None
+        raise ValueError(f"{path}: unsupported format {fmt!r}")
+    if not isinstance(terms := data.get("terms"), dict):
+        raise ValueError(f"{path}: no 'terms' mapping")
     records = []
-    for iri, entry in data["terms"].items():
+    for iri, entry in terms.items():
         if (
             m := re.fullmatch(
                 r"http://purl\.obolibrary\.org/obo/NCBITaxon_([0-9]+)", iri
             )
         ) is None:
             raise ValueError(f"{path}: {iri!r} is not an NCBITaxon IRI")
+        if not isinstance(entry, dict):
+            raise ValueError(f"{path}: invalid entry for {iri}: {entry!r}")
         if unknown := sorted(set(entry) - _SPECIES_ENTRY_KEYS):
             raise ValueError(f"{path}: unknown keys {unknown} for {iri}")
         if entry.get("name_from") not in SPECIES_NAME_SOURCES:
@@ -579,6 +584,9 @@ def _load_species_registry(path: Path = SPECIES_REGISTRY_PATH) -> list[SpeciesRe
         ):
             raise ValueError(f"{path}: invalid entry for {iri}: {entry!r}")
         records.append(SpeciesRecord(tuple(common_names), prefix, m[1], name))
+    names = [record.name for record in records]
+    if dups := sorted({n for n in names if names.count(n) > 1}):
+        raise ValueError(f"{path}: names given to more than one species: {dups}")
     return records
 
 
@@ -595,9 +603,11 @@ def ncbitaxon_name(term: OntologyTerm) -> str:
     The name is the term's label (the scientific name), followed by
     `SPECIES_NAME_SEPARATOR` and the term's GenBank common name if it has one,
     each with its first letter upper-cased, e.g. ``"Mustela putorius furo -
-    Domestic ferret"`` for ``NCBITaxon_9669``.
+    Domestic ferret"`` for ``NCBITaxon_9669``.  A suffix that tells the label
+    apart from that of another taxon (as in ``"Mus <genus>"`` for
+    ``NCBITaxon_10088``) is left out.
     """
-    name = _upper_first(term.label)
+    name = _upper_first(re.sub(r"\s*<[^<>]*>$", "", term.label) or term.label)
     if (common := term.synonym_of_type("genbank common name")) and common.strip():
         name += SPECIES_NAME_SEPARATOR + _upper_first(common.strip())
     return name

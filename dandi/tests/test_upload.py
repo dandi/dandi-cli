@@ -549,11 +549,15 @@ def test_upload_invalid_metadata(
 
 @pytest.mark.ai_generated
 @pytest.mark.parametrize("status", [TermStatus.UNVERIFIED, TermStatus.NOT_FOUND])
+# --allow-any-path extracts metadata ignoring errors, which is how a failed
+# lookup used to let a file be uploaded with no subject at all
+@pytest.mark.parametrize("allow_any_path", [False, True])
 def test_upload_unresolved_species(
     new_dandiset: SampleDandiset,
     simple1_nwb_metadata: dict[str, Any],
     fake_ols: FakeOLS,
     status: TermStatus,
+    allow_any_path: bool,
 ) -> None:
     # A species IRI that is not in species_map and cannot be looked up must not
     # reach the archive with the IRI for a name
@@ -568,13 +572,13 @@ def test_upload_unresolved_species(
     with pytest.raises(
         UploadError, match=f"Ontology terms could not be resolved: {iri}"
     ):
-        new_dandiset.upload()
+        new_dandiset.upload(allow_any_path=allow_any_path)
     with pytest.raises(NotFoundError):
         new_dandiset.dandiset.get_asset_by_path("sub-1/sub-1.nwb")
     # Once the term can be looked up (here: in a new process), it is uploaded
     terms._reset()
     fake_ols.add_term(iri, "Cyperus bulbosus")
-    new_dandiset.upload()
+    new_dandiset.upload(allow_any_path=allow_any_path)
     asset = new_dandiset.dandiset.get_asset_by_path("sub-1/sub-1.nwb")
     (participant,) = asset.get_raw_metadata()["wasAttributedTo"]
     assert participant["species"] == {

@@ -48,6 +48,7 @@ from dandi.dandiapi import (
 )
 from dandi.exceptions import UploadError
 from dandi.metadata.core import get_default_metadata
+from dandi.metadata.terms import check_terms_resolved
 from dandi.misctypes import DUMMY_DANDI_ZARR_CHECKSUM, BasePath, Digest
 from dandi.support.pyout import naturalsize
 from dandi.utils import (
@@ -838,6 +839,7 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
             ``"asset"`` key.  If the server deferred ingestion, the terminal
             ``"message"`` says so.
         """
+        check_terms_resolved(metadata)
         asset_path = metadata.setdefault("path", self.path)
         set_asset_schema_key(metadata)
         client = dandiset.client

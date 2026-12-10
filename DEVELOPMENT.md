@@ -225,10 +225,14 @@ Species are recognized without network access from the registry bundled in
   such term, or an obsolete one) for good, `UNVERIFIED` (OLS unreachable, or
   answering with a server error or something unexpected) for
   `UNVERIFIED_RETRY_AFTER` seconds.
-- Code that sends metadata to the archive must refuse metadata with such
-  terms, which `find_unresolved_terms()` finds: `upload()` and
-  `service-scripts reextract-metadata` do.  `dandi validate --schema` reports
-  them as `DANDI.TERM_NOT_FOUND` (error) or `DANDI.TERM_UNVERIFIED` (warning).
+- Metadata with such terms (`find_unresolved_terms()`) must not reach the
+  archive.  `LocalAsset.iter_upload()` refuses it, raising
+  `UnresolvedTermsError` (via `check_terms_resolved()`), and so does `dandi
+  upload`; `service-scripts reextract-metadata` skips such assets and fails at
+  the end.  `dandi validate --schema` reports the terms as
+  `DANDI.TERM_NOT_FOUND` (error) or `DANDI.TERM_UNVERIFIED` (warning); plain
+  `dandi validate` does not extract NWB metadata, so it does not.
+- Concurrent lookups of one term wait for a single query to OLS.
 - Each IRI has one name, however it is given.  A registry entry's `name_from`
   says where its name comes from: `curated` (the species listed before the
   registry existed), `ontology` (made by `ncbitaxon_name()`, as for an IRI

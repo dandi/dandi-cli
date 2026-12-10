@@ -1,23 +1,31 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import threading
+import time
 from typing import Any
+from unittest.mock import Mock
 
 from dandischema.consts import DANDI_SCHEMA_VERSION
 from dandischema.models import BareAsset
+import numpy as np
 import pynwb
 import pytest
 import requests
 import responses
+import zarr
 
 from .fixtures import FakeOLS
-from ..files import dandi_file
+from ..exceptions import UnresolvedTermsError
+from ..files import LocalAsset, dandi_file
 from ..metadata import terms
 from ..metadata.terms import (
     OntologyTerm,
     TermStatus,
     UnresolvedTerm,
+    check_terms_resolved,
     describe_unresolved_terms,
     find_unresolved_terms,
     get_term_status,
@@ -114,8 +122,13 @@ def test_lookup_term_not_found(
     iri = "http://purl.obolibrary.org/obo/NCBITaxon_999999999"
     ols.get(OLS_TERMS_URL, status=404, json={"error": "Not Found"})
     assert lookup_term("ncbitaxon", iri) is None
-    assert get_term_status(iri) == UnresolvedTerm(
-        iri, TermStatus.NOT_FOUND, "no such term in ncbitaxon"
+    status = get_term_status(iri)
+    assert status is not None
+    assert status.status is TermStatus.NOT_FOUND
+    # e.g. NCBITaxon_77150, merged into NCBITaxon_9669
+    assert status.reason == (
+        "no such term in ncbitaxon; an old NCBI Taxonomy ID may have been merged "
+        "into another, which NCBI Taxonomy tells"
     )
     assert f"Ontology term {iri} was not found" in caplog.text
     # not looked up again, however long the process runs
@@ -179,11 +192,21 @@ def test_lookup_term_unreachable(
 
 
 @pytest.mark.ai_generated
-def test_lookup_term_server_error(ols: responses.RequestsMock) -> None:
-    ols.get(OLS_TERMS_URL, status=503)
+@pytest.mark.parametrize(
+    "status,reason",
+    [
+        (503, "Service Unavailable"),
+        (500, "Internal Server Error"),
+        (429, "Too Many Requests"),
+    ],
+)
+def test_lookup_term_server_error(
+    ols: responses.RequestsMock, status: int, reason: str
+) -> None:
+    ols.get(OLS_TERMS_URL, status=status)
     assert lookup_term("ncbitaxon", FERRET) is None
     assert get_term_status(FERRET) == UnresolvedTerm(
-        FERRET, TermStatus.UNVERIFIED, "OLS answered 503 Service Unavailable"
+        FERRET, TermStatus.UNVERIFIED, f"OLS answered {status} {reason}"
     )
     assert len(ols.calls) == terms.OLS_ATTEMPTS
 
@@ -206,9 +229,25 @@ def test_lookup_term_server_error_then_success(ols: responses.RequestsMock) -> N
         {"json": {"page": {"totalElements": 0}}},
         {"json": ols_body(FERRET, label=None)},
         {"json": ols_body(FERRET, label="  ")},
+        {"json": ols_body(FERRET, obo_synonym=["domestic ferret"])},
+        {"json": ols_body(FERRET, obo_synonym={"name": "domestic ferret"})},
+        {"json": ols_body(FERRET, obo_synonym=[{"name": None}])},
+        {"json": {"_embedded": {"terms": ["x"]}}},
+        {"json": ["x"]},
         {"status": 400, "json": {"error": "Bad Request"}},
     ],
-    ids=["not-json", "no-terms", "no-label", "blank-label", "client-error"],
+    ids=[
+        "not-json",
+        "no-terms",
+        "no-label",
+        "blank-label",
+        "synonym-strings",
+        "synonyms-dict",
+        "synonym-no-name",
+        "term-string",
+        "json-list",
+        "client-error",
+    ],
 )
 def test_lookup_term_unexpected_response(
     ols: responses.RequestsMock, kwargs: dict[str, Any]
@@ -220,6 +259,32 @@ def test_lookup_term_unexpected_response(
     assert status.status is TermStatus.UNVERIFIED
     assert status.reason.startswith("unexpected response from OLS: ")
     assert len(ols.calls) == 1
+
+
+@pytest.mark.ai_generated
+def test_lookup_term_concurrent(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Threads looking up the same term (e.g., uploading files of one species)
+    # wait for one query
+    queries = []
+    started = threading.Event()
+
+    def slow_query(ontology: str, iri: str) -> UnresolvedTerm:
+        queries.append(iri)
+        started.set()
+        time.sleep(0.2)
+        return UnresolvedTerm(iri, TermStatus.UNVERIFIED, "down")
+
+    terms._reset()
+    monkeypatch.setattr(terms, "_query_ols", slow_query)
+    try:
+        with ThreadPoolExecutor(8) as pool:
+            results = list(
+                pool.map(lambda _: lookup_term("ncbitaxon", FERRET), range(8))
+            )
+    finally:
+        terms._reset()
+    assert results == [None] * 8
+    assert queries == [FERRET]
 
 
 @pytest.mark.ai_generated
@@ -240,6 +305,37 @@ def test_lookup_term_unverified_expires(
     # The failure is still reported, for metadata obtained before
     status = get_term_status(FERRET)
     assert status is not None and status.status is TermStatus.UNVERIFIED
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "error",
+    [
+        requests.exceptions.ConnectionError("no network"),
+        requests.exceptions.ReadTimeout("too slow"),
+    ],
+    ids=["connection-error", "timeout"],
+)
+def test_species_unknown_iri_lookup_fails(
+    ols: responses.RequestsMock, error: Exception
+) -> None:
+    # An NCBITaxon IRI not in species_map whose label cannot be looked up
+    # still gets a name, as dandischema requires one, and is reported as not
+    # verified.  requests raises its own ConnectionError, which is not the
+    # builtin one that the ontobee lookup used to catch.
+    iri = "http://purl.obolibrary.org/obo/NCBITaxon_999999999"
+    ols.get(OLS_TERMS_URL, body=error)
+    species_rec = extract_species({"species": iri})
+    assert species_rec is not None
+    assert str(species_rec.identifier) == iri
+    assert species_rec.name == iri
+    assert len(ols.calls) == terms.OLS_ATTEMPTS
+    (unresolved,) = find_unresolved_terms(
+        {"species": species_rec.model_dump(mode="json")}
+    )
+    assert unresolved.iri == iri
+    assert unresolved.status is TermStatus.UNVERIFIED
+    assert type(error).__name__ in unresolved.reason
 
 
 @pytest.mark.ai_generated
@@ -364,3 +460,54 @@ def test_validate_resolved_species(
         if r.id is not None and r.id.startswith("DANDI.TERM_")
     ]
     assert fake_ols.queries == [BULBOSUS]
+
+
+@pytest.mark.ai_generated
+def test_check_terms_resolved(fake_ols: FakeOLS) -> None:
+    fake_ols.add_failure(BULBOSUS, TermStatus.UNVERIFIED, "down")
+    species = extract_species({"species": BULBOSUS})
+    assert species is not None
+    check_terms_resolved(
+        {"species": {"identifier": BULBOSUS, "name": "Cyperus bulbosus"}}
+    )
+    with pytest.raises(UnresolvedTermsError) as excinfo:
+        check_terms_resolved({"species": species.model_dump(mode="json")})
+    assert excinfo.value.terms == [
+        UnresolvedTerm(BULBOSUS, TermStatus.UNVERIFIED, "down")
+    ]
+    assert str(excinfo.value).startswith(
+        f"Ontology terms could not be resolved: {BULBOSUS} unverified (down)."
+    )
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("kind", ["nwb", "zarr"])
+def test_iter_upload_refuses_unresolved_terms(
+    fake_ols: FakeOLS, simple1_nwb_metadata: dict[str, Any], tmp_path: Path, kind: str
+) -> None:
+    # Code that uploads with the library rather than with `dandi upload` cannot
+    # send metadata with unresolved terms either
+    fake_ols.add_failure(BULBOSUS, TermStatus.NOT_FOUND, "no such term")
+    if kind == "nwb":
+        path = make_nwb_file(
+            tmp_path / "sub-1.nwb",
+            subject=pynwb.file.Subject(
+                subject_id="1", age="P30D", sex="M", species=BULBOSUS
+            ),
+            **simple1_nwb_metadata,
+        )
+        metadata = (
+            dandi_file(path).get_metadata().model_dump(mode="json", exclude_none=True)
+        )
+    else:
+        path = tmp_path / "sample.zarr"
+        zarr.save(path, np.arange(10))
+        species = extract_species({"species": BULBOSUS})
+        assert species is not None
+        metadata = {"wasAttributedTo": [{"species": species.model_dump(mode="json")}]}
+    dfile = dandi_file(path)
+    assert isinstance(dfile, LocalAsset)
+    dandiset = Mock()
+    with pytest.raises(UnresolvedTermsError):
+        next(dfile.iter_upload(dandiset, metadata))
+    assert dandiset.mock_calls == []
