@@ -3,7 +3,6 @@ from __future__ import annotations
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-import threading
 import time
 from typing import Any
 from unittest.mock import Mock
@@ -127,8 +126,9 @@ def test_lookup_term_not_found(
     assert status.status is TermStatus.NOT_FOUND
     # e.g. NCBITaxon_77150, merged into NCBITaxon_9669
     assert status.reason == (
-        "no such term in ncbitaxon; an old NCBI Taxonomy ID may have been merged "
-        "into another, which NCBI Taxonomy tells"
+        "no such term in ncbitaxon; if it is an old NCBI Taxonomy ID, it may have "
+        "been merged into another: look it up at "
+        "https://www.ncbi.nlm.nih.gov/datasets/taxonomy/999999999/"
     )
     assert f"Ontology term {iri} was not found" in caplog.text
     # not looked up again, however long the process runs
@@ -266,11 +266,9 @@ def test_lookup_term_concurrent(monkeypatch: pytest.MonkeyPatch) -> None:
     # Threads looking up the same term (e.g., uploading files of one species)
     # wait for one query
     queries = []
-    started = threading.Event()
 
     def slow_query(ontology: str, iri: str) -> UnresolvedTerm:
         queries.append(iri)
-        started.set()
         time.sleep(0.2)
         return UnresolvedTerm(iri, TermStatus.UNVERIFIED, "down")
 

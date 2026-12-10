@@ -102,14 +102,17 @@ _resolved: dict[str, OntologyTerm] = {}
 _failed: dict[str, _Failure] = {}
 _lock = Lock()
 # One lock per IRI, so that threads looking the same term up (e.g., uploading
-# files of the same species) wait for one lookup instead of each making one
+# files of the same species) wait for one lookup instead of each making one.
+# Like the lookups, the locks are kept for the rest of the process: there is
+# one per term looked up, which is few.
 _iri_locks: dict[str, Lock] = {}
 
-#: What may help with a term that an ontology does not have, by ontology
+#: What may help with a term that an ontology does not have, by ontology; the
+#: term's ID within the ontology is substituted for ``{id}``
 _NOT_FOUND_HINTS = {
     "ncbitaxon": (
-        "an old NCBI Taxonomy ID may have been merged into another, which NCBI "
-        "Taxonomy tells"
+        "if it is an old NCBI Taxonomy ID, it may have been merged into "
+        "another: look it up at https://www.ncbi.nlm.nih.gov/datasets/taxonomy/{id}/"
     ),
 }
 
@@ -247,6 +250,9 @@ def _query_ols(ontology: str, iri: str) -> OntologyTerm | UnresolvedTerm:
     error: str | None = None
     for attempt in range(OLS_ATTEMPTS):
         if attempt:
+            # A fixed wait, even after a 429 with a Retry-After: with so few
+            # attempts, a longer wait would only delay reporting the term as
+            # unverified, and it is looked up again later anyway
             time.sleep(OLS_RETRY_WAIT)
         try:
             r = requests.get(url, params={"iri": iri}, timeout=OLS_TIMEOUT)
@@ -305,7 +311,7 @@ def _query_ols(ontology: str, iri: str) -> OntologyTerm | UnresolvedTerm:
 def _not_found(ontology: str, iri: str) -> UnresolvedTerm:
     reason = f"no such term in {ontology}"
     if hint := _NOT_FOUND_HINTS.get(ontology):
-        reason += f"; {hint}"
+        reason += "; " + hint.format(id=iri.rsplit("_", 1)[-1])
     return UnresolvedTerm(iri, TermStatus.NOT_FOUND, reason)
 
 
