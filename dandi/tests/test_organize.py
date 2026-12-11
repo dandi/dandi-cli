@@ -4,6 +4,7 @@ import logging
 import os
 import os.path as op
 from pathlib import Path
+import shutil
 from typing import Any, NoReturn
 
 from click.testing import CliRunner
@@ -15,6 +16,7 @@ from .xfail import mark_xfail_windows_python313_posixsubprocess
 from ..cli.cmd_organize import organize
 from ..consts import dandiset_metadata_file
 from ..exceptions import OrganizeImpossibleError
+from ..files import dandi_file
 from ..organize import (
     MAX_METADATA_ERRORS_SHOWN,
     CopyMode,
@@ -30,9 +32,11 @@ from ..organize import (
     get_obj_id,
     populate_dataset_yml,
     validate_organized_path,
+    validate_organized_path_metadata,
 )
 from ..pynwb_utils import _get_image_series, copy_nwb_file, get_object_id
 from ..utils import find_files, list_paths, on_windows, yaml_load
+from ..validate._types import ORIGIN_VALIDATION_DANDI_LAYOUT, Severity
 
 try:
     from dandischema.utils import sanitize_label as dandischema_sanitize_label
@@ -654,11 +658,101 @@ def test_image_organize_common(
             ["DANDI.NON_DANDI_FILENAME", "DANDI.NON_DANDI_FOLDERNAME"],
         ),
         ("sub-RAT123/XCaMPgf_ANM471996_cell01.nwb", ["DANDI.NON_DANDI_FILENAME"]),
+        # BIDS labels, as produced by dandi organize now
+        ("sub-fly+226/sub-fly+226_ses-day+1_probe-1+2_ecephys.nwb", []),
+        # labels from older versions of dandi organize are valid, but not BIDS
+        ("sub-fly-226/sub-fly-226_ses-day-1_ecephys.nwb", ["DANDI.NON_BIDS_LABEL"]),
+        ("sub-Mouse 2054/sub-Mouse 2054.nwb", ["DANDI.NON_BIDS_LABEL"]),
     ],
 )
 def test_validate_organized_path(path: str, error_ids: list[str]) -> None:
     errors = validate_organized_path(path, Path("dummy"), Path("dummyset"))
     assert [e.id for e in errors] == error_ids
+
+
+@pytest.mark.ai_generated
+def test_validate_organized_path_non_bids_label() -> None:
+    (error,) = validate_organized_path(
+        "sub-fly-226/sub-fly-226_ses-1_desc-a+b.nwb", Path("dummy"), Path("dummyset")
+    )
+    assert error.severity is Severity.HINT
+    assert error.message is not None
+    assert "Not BIDS labels: sub-fly-226." in error.message
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "path,metadata,error_ids",
+    [
+        # labels matching metadata, as made by this and older versions
+        (
+            "sub-fly+226/sub-fly+226_ses-1.nwb",
+            {"subject_id": "fly_226", "session_id": "1"},
+            [],
+        ),
+        (
+            "sub-fly-226/sub-fly-226_ses-1.nwb",
+            {"subject_id": "fly_226", "session_id": "1"},
+            [],
+        ),
+        ("sub-Mouse 2054/sub-Mouse 2054.nwb", {"subject_id": "Mouse 2054"}, []),
+        # a label is not compared if absent from the name or the metadata
+        ("sub-1/sub-1.nwb", {"subject_id": "1", "session_id": "x"}, []),
+        ("sub-1/sub-1_ses-x.nwb", {"subject_id": "1"}, []),
+        ("sub-1/sub-1.json", {"subject_id": "2"}, []),
+        # mismatches, as in DANDI:001869 and DANDI:001677
+        (
+            "sub-fly-226/sub-fly-226_ses-1.nwb",
+            {"subject_id": "fly_0", "session_id": "1"},
+            ["DANDI.METADATA_MISMATCH_SUBJECT_ID"],
+        ),
+        (
+            "sub-R2302/sub-R2302_ses-2.nwb",
+            {"subject_id": "R23-02", "session_id": "1"},
+            [
+                "DANDI.METADATA_MISMATCH_SUBJECT_ID",
+                "DANDI.METADATA_MISMATCH_SESSION_ID",
+            ],
+        ),
+        # labels must not differ in case either
+        (
+            "sub-l691/sub-l691.nwb",
+            {"subject_id": "L691"},
+            ["DANDI.METADATA_MISMATCH_SUBJECT_ID"],
+        ),
+    ],
+)
+def test_validate_organized_path_metadata(
+    path: str, metadata: dict, error_ids: list[str]
+) -> None:
+    errors = validate_organized_path_metadata(
+        path, metadata, Path("dummy"), Path("dummyset")
+    )
+    assert [e.id for e in errors] == error_ids
+    assert all(e.severity is Severity.WARNING for e in errors)
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "path,error_ids",
+    [
+        ("sub-mouse001/sub-mouse001_ses-session+id1.nwb", []),
+        ("sub-mouse001/sub-mouse001_ses-session-id1.nwb", ["DANDI.NON_BIDS_LABEL"]),
+        ("sub-mouse002/sub-mouse002.nwb", ["DANDI.METADATA_MISMATCH_SUBJECT_ID"]),
+    ],
+)
+def test_nwb_asset_layout_validation(
+    simple2_nwb: Path, tmp_path: Path, path: str, error_ids: list[str]
+) -> None:
+    # simple2_nwb has subject_id "mouse001" and session_id "session_id1"
+    (tmp_path / dandiset_metadata_file).write_text("{}\n")
+    target = tmp_path / path
+    target.parent.mkdir()
+    shutil.copy(simple2_nwb, target)
+    errors = dandi_file(target, tmp_path).get_validation_errors()
+    assert [
+        e.id for e in errors if e.origin == ORIGIN_VALIDATION_DANDI_LAYOUT
+    ] == error_ids
 
 
 @mark_xfail_windows_python313_posixsubprocess

@@ -574,10 +574,21 @@ def get_existing_labels(dandiset_path: AnyPath) -> dict[str, set[str]]:
             continue
         labels["sub"].add(subdir.name[len("sub-") :])
         for f in subdir.glob("*.nwb"):
-            for part in f.name[: -len(".nwb")].split("_"):
-                if m := re.fullmatch(r"([a-z]+)-(.+)", part):
-                    labels[m[1]].add(m[2])
+            for entity, label in _get_entities(f.name).items():
+                labels[entity].add(label)
     return labels
+
+
+def _get_entities(filename: str) -> dict[str, str]:
+    """Return the labels of the entities (``<entity>-<label>``) in a file name
+
+    Only the first occurrence of each entity is considered.
+    """
+    entities: dict[str, str] = {}
+    for part in filename.split(".")[0].split("_"):
+        if m := re.fullmatch(r"([a-z]+)-(.+)", part):
+            entities.setdefault(m[1], m[2])
+    return entities
 
 
 def _assign_labels(metadata: list[dict], existing_labels: dict[str, set[str]]) -> None:
@@ -1340,6 +1351,10 @@ ORGANIZED_FILENAME_REGEX = (
 )
 ORGANIZED_FOLDER_REGEX = rf"sub-{LABELREGEX}"
 
+#: Regular expression for a BIDS label: since BIDS 1.11.0 it may contain "+"
+#: (see `_sanitize_label`)
+BIDS_LABEL_REGEX = r"[0-9a-zA-Z+]+"
+
 
 def validate_organized_path(
     asset_path: str, filepath: Path, dandiset_path: Path
@@ -1400,6 +1415,78 @@ def validate_organized_path(
                     scope=Scope.FILE,
                     path=filepath,
                     message="Filename subject does not match folder name subject",
+                    dandiset_path=dandiset_path,
+                )
+            )
+    if not errors and (
+        non_bids := [
+            f"{entity}-{label}"
+            for entity, label in _get_entities(path.name).items()
+            if not re.fullmatch(BIDS_LABEL_REGEX, label)
+        ]
+    ):
+        errors.append(
+            ValidationResult(
+                id="DANDI.NON_BIDS_LABEL",
+                origin=ORIGIN_VALIDATION_DANDI_LAYOUT,
+                severity=Severity.HINT,
+                scope=Scope.FILE,
+                path=filepath,
+                message=(
+                    f"Not BIDS labels: {', '.join(non_bids)}.  BIDS labels consist"
+                    " of ASCII letters, digits and '+' only, as `dandi organize`"
+                    " now produces them"
+                ),
+                path_regex=BIDS_LABEL_REGEX,
+                dandiset_path=dandiset_path,
+            )
+        )
+    return errors
+
+
+def validate_organized_path_metadata(
+    asset_path: str, metadata: dict, filepath: Path, dandiset_path: Path
+) -> list[ValidationResult]:
+    """Check that the labels in the name of an organized NWB file match its metadata
+
+    The ``sub-`` and ``ses-`` labels in the file name must correspond to the
+    ``subject_id`` and ``session_id`` in the file, i.e., become the same BIDS
+    label (see `_sanitize_label`), so labels made by older versions of
+    ``dandi organize`` match too.
+
+    :param str asset_path:
+        The forward-slash-separated path to the asset within its local Dandiset
+    :param dict metadata:
+        The metadata of the NWB file, as returned by
+        `dandi.metadata.nwb.get_metadata`
+    :param pathlib.Path filepath:
+        The actual filesystem path of the asset
+    :param pathlib.Path dandiset_path:
+        The path to the root of the Dandiset
+    """
+    path = PurePosixPath(asset_path)
+    if path.suffix != ".nwb":
+        return []
+    entities = _get_entities(path.name)
+    errors = []
+    for field, entity in (("subject_id", "sub"), ("session_id", "ses")):
+        value = metadata.get(field)
+        label = entities.get(entity)
+        if is_undefined(value) or label is None:
+            continue
+        if _sanitize_label(label) != (expected := _sanitize_label(str(value))):
+            errors.append(
+                ValidationResult(
+                    id=f"DANDI.METADATA_MISMATCH_{field.upper()}",
+                    origin=ORIGIN_VALIDATION_DANDI_LAYOUT,
+                    severity=Severity.WARNING,
+                    scope=Scope.FILE,
+                    path=filepath,
+                    message=(
+                        f"File name has {entity}-{label}, but {field} in the file"
+                        f" is {value!r} (which `dandi organize` would name"
+                        f" {entity}-{expected})"
+                    ),
                     dandiset_path=dandiset_path,
                 )
             )

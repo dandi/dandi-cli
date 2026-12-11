@@ -43,7 +43,10 @@ versions of ``dandi`` replaced some characters with ``-`` instead; if the
 Dandiset already contains files named that way for the same value (e.g.
 :file:`sub-mouse-01`), that name is reused.  Organizing fails if distinct
 subject IDs, or distinct session (tissue sample, slice, cell) IDs of a subject,
-would get the same label or labels differing only in case.
+would get the same label or labels differing only in case.  :ref:`dandi_validate`
+reports labels that are not BIDS labels (as a hint), and ``sub-``/``ses-``
+labels that do not correspond to the ``subject_id``/``session_id`` in the file
+(as a warning).
 
 You can visit https://dandiarchive.org for a growing collection of
 (re)organized dandisets.
