@@ -270,6 +270,7 @@ def reextract_metadata(url: str, diff: bool, when: str) -> None:
                 lgr.info(
                     "Asset %s (%s) is not NWB; skipping", asset.identifier, asset.path
                 )
+                continue
             assert isinstance(asset, RemoteBlobAsset)
             lgr.info("Processing asset %s (%s)", asset.identifier, asset.path)
             if when == "always":
