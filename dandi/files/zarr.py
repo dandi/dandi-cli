@@ -43,6 +43,7 @@ from dandi.dandiapi import (
     RemoteZarrAsset,
     RemoteZarrEntry,
     RESTFullAPIClient,
+    _zarr_ingestion_deferred_until,
     set_asset_schema_key,
 )
 from dandi.exceptions import UploadError
@@ -419,23 +420,25 @@ def _validate_zarr2_metadata(
     ]
 
 
-def _is_empty_group(group: Any) -> bool:
-    """
-    Return whether a `zarr.Group` has no child arrays or groups.
+#: The files of a Zarr group's own metadata, which do not make it non-empty
+GROUP_METADATA_FILES = frozenset({".zgroup", ".zattrs", ".zmetadata", "zarr.json"})
 
-    In zarr-python 2.x ``bool(group)`` / ``len(group)`` is a cheap check, but in
-    zarr-python 3.x both eagerly iterate the group's members, which raises if
-    the underlying directory contains non-Zarr files (e.g. an arbitrary
-    ``a/b/c/...`` tree) or arrays with metadata that the new library can't
-    parse (e.g. legacy ``>u1`` dtypes). Treat any such failure as "not empty"
-    — there is *some* content there, even if it's not a valid Zarr member —
-    so we don't spuriously report ``dandi_zarr.empty_group``.
+
+def _is_empty_group(root: LocalZarrEntry) -> bool:
     """
-    try:
-        return len(group) == 0
-    except Exception as exc:
-        lgr.debug("Could not determine emptiness of Zarr group %r: %s", group, exc)
-        return False
+    Whether the Zarr group at ``root`` holds nothing to upload but its own
+    metadata.  Anything else is content, even if not a valid Zarr member.
+    """
+    # Not len(group), which skips (with a warning) members zarr does not recognize
+    return not any(
+        e.name not in GROUP_METADATA_FILES and (not e.is_dir() or _has_files(e))
+        for e in root.iterdir()
+    )
+
+
+def _has_files(directory: LocalZarrEntry) -> bool:
+    """Whether a directory in a Zarr file tree holds any file to upload"""
+    return any(not e.is_dir() or _has_files(e) for e in directory.iterdir())
 
 
 def _is_zarr_array_dir(path: Path) -> bool:
@@ -776,7 +779,6 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
                 # cannot parse some V2 array metadata written by zarr-python
                 # 2.x, such as object arrays with a fill value of 0 or the
                 # `json2` codec, both found in NWB files written by hdmf-zarr.
-                # `_is_empty_group` already tolerates such members.
                 data = zarr.open(str(self.filepath), mode="r", use_consolidated=False)
             except Exception as e:
                 if devel_debug:
@@ -798,7 +800,7 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
                     )
                 )
                 data = None
-            if isinstance(data, zarr.Group) and _is_empty_group(data):
+            if isinstance(data, zarr.Group) and _is_empty_group(self.filetree):
                 errors.append(
                     ValidationResult(
                         origin=ORIGIN_VALIDATION_DANDI_ZARR,
@@ -925,7 +927,8 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
             `RemoteAsset`.  If the local Zarr is bit-identical to the remote
             (nothing to upload or delete), the terminal status is instead
             ``"skipped"`` with a ``"message"`` of ``"identical"`` and the same
-            ``"asset"`` key.
+            ``"asset"`` key.  If the server deferred ingestion, the terminal
+            ``"message"`` says so.
         """
         asset_path = metadata.setdefault("path", self.path)
         set_asset_schema_key(metadata)
@@ -998,6 +1001,52 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
         mismatched = True
         first_run = True
         unchanged = False
+        # Until when the server deferred ingesting the Zarr, if it did
+        deferred_until: str | None = None
+        # Whether the server had yet to ingest a Zarr with nothing to upload
+        ingestion_pending = False
+
+        def ingest(finalize: bool) -> Generator[dict, None, bool]:
+            """
+            Wait for the server to ingest the Zarr, after finalizing it if
+            ``finalize`` is true, and verify its checksum against the local
+            one.  Returns whether they mismatch.
+            """
+            nonlocal deferred_until
+            lgr.debug("%s: Waiting for server to calculate Zarr checksum", asset_path)
+            yield {"status": "server calculating checksum"}
+            if finalize:
+                client.post(f"/zarr/{zarr_id}/finalize/")
+            r = a.wait_for_ingestion()
+            deferred_until = _zarr_ingestion_deferred_until(r)
+            if zarr_mode == "patch":
+                lgr.info(
+                    "%s: Skipping local checksum verification (patch mode)",
+                    asset_path,
+                )
+                return False
+            our_checksum = str(zcc.process())
+            if deferred_until is not None:
+                lgr.debug(
+                    "%s: Computing Zarr checksum from remote file listing", asset_path
+                )
+                remote_checksum = _remote_zarr_checksum(a)
+                source = "remote file listing"
+            else:
+                remote_checksum = r["checksum"]
+                source = "server"
+            if our_checksum == remote_checksum:
+                return False
+            lgr.info(
+                "%s: Asset checksum mismatch (local: %s; %s: %s); redoing upload",
+                asset_path,
+                our_checksum,
+                source,
+                remote_checksum,
+            )
+            yield {"status": "Checksum mismatch"}
+            return True
+
         while mismatched:
             zcc = ZarrChecksumTree()
             old_zarr_entries: dict[str, RemoteZarrEntry] = {
@@ -1087,9 +1136,35 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
                     len(old_zarr_entries) if zarr_mode == "full" else 0
                 )
                 if n_add == 0 and n_modify == 0 and n_delete == 0:
-                    mismatched = False
-                    unchanged = True
-                    break
+                    zarr_info = client.get(f"/zarr/{zarr_id}/")
+                    status = zarr_info["status"]
+                    deferred_until = _zarr_ingestion_deferred_until(zarr_info)
+                    if status not in ("Complete", "Pending") and deferred_until is None:
+                        # An earlier upload was finalized, but the server has
+                        # not ingested the Zarr yet.  This run did not start
+                        # that ingestion and cannot restart it, so do not wait
+                        # for it: the task doing it may have been lost.
+                        lgr.warning(
+                            "%s: Remote Zarr matches local, but the server has"
+                            " not finished ingesting it (status: %s)",
+                            asset_path,
+                            status,
+                        )
+                        ingestion_pending = True
+                    if status != "Pending":
+                        mismatched = False
+                        unchanged = True
+                        break
+                    # The remote entries match, but an earlier upload ended
+                    # before finalizing the Zarr
+                    lgr.info(
+                        "%s: Remote Zarr matches local but was not finalized;"
+                        " finalizing",
+                        asset_path,
+                    )
+                    mismatched = yield from ingest(finalize=True)
+                    first_run = False
+                    continue
                 bytes_add = sum(e.size for e in to_upload.fresh_entries)
                 bytes_modify = sum(it.size for it in to_upload.digested_entries)
                 clauses = []
@@ -1256,38 +1331,7 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
                         "file" if n_remote_only == 1 else "files",
                     )
             if changed:
-                lgr.debug(
-                    "%s: Waiting for server to calculate Zarr checksum", asset_path
-                )
-                yield {"status": "server calculating checksum"}
-                client.post(f"/zarr/{zarr_id}/finalize/")
-                while True:
-                    sleep(2)
-                    r = client.get(f"/zarr/{zarr_id}/")
-                    if r["status"] == "Complete":
-                        if zarr_mode == "patch":
-                            lgr.info(
-                                "%s: Skipping local checksum verification"
-                                " (patch mode)",
-                                asset_path,
-                            )
-                            mismatched = False
-                        else:
-                            our_checksum = str(zcc.process())
-                            server_checksum = r["checksum"]
-                            if our_checksum == server_checksum:
-                                mismatched = False
-                            else:
-                                mismatched = True
-                                lgr.info(
-                                    "%s: Asset checksum mismatch (local: %s;"
-                                    " server: %s); redoing upload",
-                                    asset_path,
-                                    our_checksum,
-                                    server_checksum,
-                                )
-                                yield {"status": "Checksum mismatch"}
-                        break
+                mismatched = yield from ingest(finalize=True)
             elif mismatched and not first_run:
                 lgr.error(
                     "%s: Previous upload loop resulted in checksum mismatch,"
@@ -1306,12 +1350,40 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
             unchanged,
             first_run,
         )
+        if deferred_until is not None:
+            # The time is when the server retries at the earliest, and varies
+            # between runs, so it is logged rather than put in the status
+            # message, which the end-of-run summary aggregates
+            lgr.info(
+                "%s: Server deferred ingesting the Zarr, not before %s, as some"
+                " of its upload URLs could still change it; no action is"
+                " needed, the server ingests it on its own",
+                asset_path,
+                deferred_until,
+            )
+            deferral: str | None = "server ingestion deferred"
+        elif ingestion_pending:
+            deferral = "server ingestion pending"
+        else:
+            deferral = None
         if unchanged:
             lgr.info("%s: Zarr already matches remote; nothing to upload", asset_path)
-            yield {"status": "skipped", "message": "identical", "asset": a}
+            message = "identical" if deferral is None else f"identical; {deferral}"
+            yield {"status": "skipped", "message": message, "asset": a}
         else:
             lgr.info("%s: Asset successfully uploaded", asset_path)
-            yield {"status": "done", "asset": a}
+            done: dict[str, Any] = {"status": "done", "asset": a}
+            if deferral is not None:
+                done["message"] = deferral
+            yield done
+
+
+def _remote_zarr_checksum(asset: RemoteZarrAsset) -> str:
+    """Compute the DANDI Zarr checksum of a remote Zarr from its file listing."""
+    tree = ZarrChecksumTree()
+    for entry in asset.iterfiles():
+        tree.add_leaf(Path(str(entry)), entry.size, entry.digest.value)
+    return str(tree.process())
 
 
 def _handle_failed_items_and_raise(

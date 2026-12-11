@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import datetime, timezone
 import logging
 import os
 from pathlib import Path
 from shutil import copyfile, rmtree
+from time import monotonic, sleep
 from typing import Any
 from unittest.mock import Mock
 from urllib.parse import urlparse
 
+import anys
 import numpy as np
 import pynwb
 import pytest
@@ -20,7 +23,7 @@ import zarr
 from dandi.tests.test_bids_validator_deno.test_validator import mock_bids_validate
 
 from .fixtures import SampleDandiset, bulk_delete_supported, sweep_embargo
-from .test_helpers import assert_dirtrees_eq
+from .test_helpers import assert_dirtrees_eq, make_zarr_pending
 from .. import dandiapi
 from ..consts import (
     DOWNLOAD_SUFFIX,
@@ -40,6 +43,7 @@ from ..dandiset import Dandiset
 from ..download import download
 from ..exceptions import BulkDeleteUnsupportedError, NotFoundError, UploadError
 from ..files import LocalFileAsset
+from ..files import zarr as zarr_files
 from ..files.zarr import ZarrAsset
 from ..pynwb_utils import make_nwb_file
 from ..upload import UploadExisting, UploadValidation
@@ -591,6 +595,24 @@ def test_upload_bids_zarr(
     bids_zarr_dandiset.upload()
 
 
+def _wait_for_zarr_ingestion(
+    sample_dandiset: SampleDandiset, path: str = "sample.zarr"
+) -> None:
+    """
+    Wait for the server to ingest the Zarr asset at ``path``, which ``dandi
+    upload`` does not do when ingestion is deferred (see the settings in
+    ``dandiarchive-docker/docker-compose.yml``).
+    """
+    asset = sample_dandiset.dandiset.get_asset_by_path(path)
+    assert isinstance(asset, RemoteZarrAsset)
+    deadline = monotonic() + 180
+    while (
+        status := sample_dandiset.client.get(f"/zarr/{asset.zarr}/")["status"]
+    ) != "Complete":
+        assert monotonic() < deadline, f"Zarr {asset.zarr} still {status!r}"
+        sleep(2)
+
+
 def _replace_zarr_and_check(
     tmp_path: Path, zarr_dandiset: SampleDandiset, zarr_id: str
 ) -> None:
@@ -600,6 +622,7 @@ def _replace_zarr_and_check(
     asset = zarr_dandiset.dandiset.get_asset_by_path("sample.zarr")
     assert isinstance(asset, RemoteZarrAsset)
     assert asset.zarr == zarr_id
+    _wait_for_zarr_ingestion(zarr_dandiset)
     download(zarr_dandiset.dandiset.version_api_url, tmp_path)
     assert_dirtrees_eq(
         zarr_dandiset.dspath / "sample.zarr",
@@ -639,6 +662,7 @@ def test_upload_different_zarr_entry_conflicts(
     (zf / "changed-size.txt").write_text("This is a test of the upload code.\n")
     (zf / "changed-type").write_text("This is now a file.\n")
     new_dandiset.upload(validation=UploadValidation.SKIP)
+    _wait_for_zarr_ingestion(new_dandiset)
     download(new_dandiset.dandiset.version_api_url, tmp_path)
     assert_dirtrees_eq(zf, tmp_path / new_dandiset.dandiset_id / "sample.zarr")
 
@@ -655,6 +679,7 @@ def test_upload_different_zarr_file_to_parent_dir(
     (zf / "foo").mkdir()
     (zf / "foo" / "bar").write_text("This is under what used to be a file.\n")
     new_dandiset.upload(validation=UploadValidation.SKIP)
+    _wait_for_zarr_ingestion(new_dandiset)
     download(new_dandiset.dandiset.version_api_url, tmp_path)
     assert_dirtrees_eq(zf, tmp_path / new_dandiset.dandiset_id / "sample.zarr")
 
@@ -774,83 +799,175 @@ def test_zarr_upload_403_retry(
         assert "arr_1" not in url, f"URL {url} should have been retried but wasn't"
 
 
+def _fake_zarr_entry_uploads(
+    monkeypatch: pytest.MonkeyPatch,
+    fake: Callable[[str], tuple[int, bytes] | None],
+) -> None:
+    """
+    Make uploads of Zarr entries to storage get the status code and content
+    ``fake`` returns for their URL, unless it returns `None`.  The responses
+    are faked by `requests.Session.request`, below the retry logic of
+    `RESTFullAPIClient.request()`.
+    """
+    original_request = requests.Session.request
+
+    def mock_request(
+        self: requests.Session, method: str, url: str, *args: Any, **kwargs: Any
+    ) -> requests.Response:
+        if (
+            method == "PUT"
+            and "dandi-dandisets" in url
+            and (faked := fake(url)) is not None
+        ):
+            resp = requests.Response()
+            resp.status_code, resp._content = faked
+            resp.url = url
+            return resp
+        return original_request(self, method, url, *args, **kwargs)
+
+    monkeypatch.setattr(requests.Session, "request", mock_request)
+
+
 @pytest.mark.ai_generated
 def test_zarr_upload_400_timeout_retry(
+    mocker: MockerFixture,
     new_dandiset: SampleDandiset,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Test that 400 RequestTimeout errors trigger automatic retry via tenacity"""
-    # Create test Zarr
-    zarr_path = new_dandiset.dspath / "test.zarr"
-    zarr.save(zarr_path, np.arange(100), np.arange(100, 0, -1))
+    """
+    A 400 RequestTimeout response to uploading a Zarr entry is retried by
+    `RESTFullAPIClient.request()` (https://github.com/dandi/dandi-cli/issues/1662)
+    """
+    zarr.save(new_dandiset.dspath / "test.zarr", np.arange(100), np.arange(100, 0, -1))
 
-    # Track request attempts
-    request_attempts: defaultdict[str, int] = defaultdict(int)
-    original_request = RESTFullAPIClient.request
+    # Attempts to upload each Zarr entry, by the path of its URL
+    put_attempts: defaultdict[str, int] = defaultdict(int)
 
-    def mock_request(self, method, path, **kwargs):
-        # Track attempts for each request
-        urlpath = urlparse(path).path if path.startswith("http") else path
-        request_attempts[urlpath] += 1
-
-        # Simulate 400 timeout on first attempt for files containing "arr_0"
-        if method == "PUT" and "arr_0" in path and request_attempts[urlpath] == 1:
-            # Return a mock response that will trigger the retry_if condition
-            resp = Mock(spec=requests.Response)
-            resp.status_code = 400
-            resp.text = (
-                '<?xml version="1.0" encoding="UTF-8"?>\n'
-                "<Error><Code>RequestTimeout</Code>"
-                "<Message>Your socket connection to the server "
-                "was not read from or written to within the timeout period. "
-                "Idle connections will be closed.</Message>"
-                "<RequestId>1111111111111111</RequestId>"
-                "<HostId>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA</HostId>"
-                "</Error>"
+    def fake(url: str) -> tuple[int, bytes] | None:
+        # Respond to the first attempt to upload each entry of arr_0 with a
+        # timeout
+        urlpath = urlparse(url).path
+        put_attempts[urlpath] += 1
+        if "arr_0" in urlpath and put_attempts[urlpath] == 1:
+            return (
+                400,
+                b'<?xml version="1.0" encoding="UTF-8"?>\n'
+                b"<Error><Code>RequestTimeout</Code>"
+                b"<Message>Your socket connection to the server"
+                b" was not read from or written to within the timeout period."
+                b" Idle connections will be closed.</Message>"
+                b"<RequestId>1111111111111111</RequestId>"
+                b"<HostId>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA</HostId>"
+                b"</Error>",
             )
-            resp.headers = {}
-            resp.content = resp.text.encode()
-            resp.json = Mock(side_effect=ValueError("No JSON"))
-            return resp
+        return None
 
-        # Otherwise, call the original method
-        return original_request(self, method, path, **kwargs)
+    _fake_zarr_entry_uploads(monkeypatch, fake)
+    events = _spy_zarr_iter_upload(mocker)
 
-    # Apply the mock
-    monkeypatch.setattr(RESTFullAPIClient, "request", mock_request)
-
-    # Upload the Zarr
     new_dandiset.upload()
 
-    # Verify the upload succeeded
     (asset,) = new_dandiset.dandiset.get_assets()
     assert isinstance(asset, RemoteZarrAsset)
     assert asset.asset_type is AssetType.ZARR
     assert asset.path == "test.zarr"
 
-    # Verify that arr_0 files were retried automatically by tenacity
-    # Filter for PUT requests to S3/minio (not API endpoints)
-    arr_0_urls = [
-        url for url in request_attempts if "arr_0" in url and "dandi-dandisets" in url
-    ]
-    assert len(arr_0_urls) > 0, "Expected to find arr_0 files"
-
-    for url in arr_0_urls:
-        # Each arr_0 file should have been attempted twice (initial + 1 retry)
+    arr_0_paths = [p for p in put_attempts if "arr_0" in p]
+    assert arr_0_paths, "Expected to find arr_0 files"
+    for p in put_attempts:
+        expected = 2 if p in arr_0_paths else 1
         assert (
-            request_attempts[url] == 2
-        ), f"Expected {url} to be retried once, got {request_attempts[url]} attempts"
+            put_attempts[p] == expected
+        ), f"Expected {expected} attempt(s) to upload {p}, got {put_attempts[p]}"
+    # The second attempts were the retries, not uploads in a second pass after
+    # the Zarr's checksum did not match, as would happen if the timed-out
+    # entries had not been retried
+    assert not any(e["status"] == "Checksum mismatch" for e in events)
+    # Nor did the server defer ingesting the Zarr for upload URLs left unused
+    # (dandi-archive#3018), as it would if they had not been retried
+    assert events[-1] == {"status": "done", "asset": anys.AnyInstance(RemoteZarrAsset)}
 
-    # Verify non-arr_0 S3/minio URLs were not retried
-    non_arr_0_urls = [
-        url
-        for url in request_attempts
-        if "arr_0" not in url and "dandi-dandisets" in url and request_attempts[url] > 0
-    ]
-    for url in non_arr_0_urls:
-        assert (
-            request_attempts[url] == 1
-        ), f"URL {url} should not have been retried but had {request_attempts[url]} attempts"
+
+@pytest.mark.ai_generated
+def test_upload_zarr_lost_entry(
+    caplog: pytest.LogCaptureFixture,
+    mocker: MockerFixture,
+    new_dandiset: SampleDandiset,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """
+    An entry which the client believes it uploaded, but which is missing
+    remotely, is detected and uploaded again.
+    """
+    zarr_path = new_dandiset.dspath / "test.zarr"
+    zarr.save(zarr_path, np.arange(100), np.arange(100, 0, -1))
+    lost: list[str] = []
+
+    def fake(url: str) -> tuple[int, bytes] | None:
+        # Report success for the first upload of an entry of arr_0 without
+        # uploading it
+        if "arr_0" in (urlpath := urlparse(url).path) and not lost:
+            lost.append(urlpath)
+            return (200, b"")
+        return None
+
+    _fake_zarr_entry_uploads(monkeypatch, fake)
+    events = _spy_zarr_iter_upload(mocker)
+
+    new_dandiset.upload()
+
+    assert lost
+    assert [e["status"] for e in events].count("Checksum mismatch") == 1
+    asset = new_dandiset.dandiset.get_asset_by_path("test.zarr")
+    assert isinstance(asset, RemoteZarrAsset)
+    zarr_info = new_dandiset.client.get(f"/zarr/{asset.zarr}/")
+    if "ingestion_deferred_until" in zarr_info:
+        assert "remote file listing" in caplog.text
+    # Once the lost entry is uploaded again, none of the Zarr's upload URLs can
+    # change it, so the server does not defer ingesting it
+    assert events[-1] == {"status": "done", "asset": anys.AnyInstance(RemoteZarrAsset)}
+    assert zarr_info["status"] == "Complete"
+    download(new_dandiset.dandiset.version_api_url, tmp_path)
+    assert_dirtrees_eq(zarr_path, tmp_path / new_dandiset.dandiset_id / "test.zarr")
+
+
+@pytest.mark.ai_generated
+def test_upload_zarr_deferred_ingestion_faked(
+    caplog: pytest.LogCaptureFixture,
+    mocker: MockerFixture,
+    new_dandiset: SampleDandiset,
+) -> None:
+    """
+    Under a faked deferral, the upload verifies the Zarr against its remote
+    file listing and reports the deferral.
+    """
+    zarr.save(new_dandiset.dspath / "test.zarr", np.arange(100), np.arange(100, 0, -1))
+    deferred_until = "2026-11-18T13:00:00Z"
+    original_wait = RemoteZarrAsset.wait_for_ingestion
+
+    def wait_for_ingestion(self: RemoteZarrAsset) -> dict[str, Any]:
+        return {
+            **original_wait(self),
+            "status": "Uploaded",
+            "checksum": None,
+            "ingestion_deferred_until": deferred_until,
+        }
+
+    mocker.patch.object(RemoteZarrAsset, "wait_for_ingestion", wait_for_ingestion)
+    remote_checksum = mocker.spy(zarr_files, "_remote_zarr_checksum")
+    events = _spy_zarr_iter_upload(mocker)
+
+    new_dandiset.upload()
+
+    assert remote_checksum.call_count == 1
+    assert not any(e["status"] == "Checksum mismatch" for e in events)
+    assert events[-1] == {
+        "status": "done",
+        "message": "server ingestion deferred",
+        "asset": anys.AnyInstance(RemoteZarrAsset),
+    }
+    assert f"not before {deferred_until}" in caplog.text
 
 
 @pytest.mark.ai_generated
@@ -1304,3 +1421,122 @@ def test_upload_identical_files_in_parallel(new_dandiset: SampleDandiset) -> Non
         )
         == 1
     )
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "server_state",
+    [
+        {"status": "Uploaded"},
+        {"status": "Uploaded", "ingestion_deferred_until": None},
+        {"status": "Ingesting", "ingestion_deferred_until": None},
+    ],
+)
+def test_upload_unchanged_zarr_ingestion_pending(
+    caplog: pytest.LogCaptureFixture,
+    mocker: MockerFixture,
+    server_state: dict[str, Any],
+    zarr_dandiset: SampleDandiset,
+) -> None:
+    """
+    A rerun on a matching Zarr which the server has yet to ingest reports it
+    without waiting for its ingestion, which the server may never finish.
+    """
+    (asset,) = zarr_dandiset.dandiset.get_assets()
+    assert isinstance(asset, RemoteZarrAsset)
+    zarr_path = f"/zarr/{asset.zarr}/"
+    original_get = RESTFullAPIClient.get
+
+    def get(self: RESTFullAPIClient, path: str, **kwargs: Any) -> Any:
+        r = original_get(self, path, **kwargs)
+        if path == zarr_path:
+            r = {k: v for k, v in r.items() if k != "ingestion_deferred_until"}
+            r.update(server_state, checksum=None)
+        return r
+
+    mocker.patch.object(RESTFullAPIClient, "get", get)
+    wait = mocker.spy(RemoteZarrAsset, "wait_for_ingestion")
+    events = _spy_zarr_iter_upload(mocker)
+
+    zarr_dandiset.upload(validation="skip")
+
+    assert wait.call_count == 0
+    assert events[-1] == {
+        "status": "skipped",
+        "message": "identical; server ingestion pending",
+        "asset": anys.AnyInstance(RemoteZarrAsset),
+    }
+    assert "server has not finished ingesting it" in caplog.text
+
+
+@pytest.mark.ai_generated
+def test_upload_unchanged_unfinalized_zarr(
+    mocker: MockerFixture, zarr_dandiset: SampleDandiset
+) -> None:
+    """
+    A rerun of an upload which ended before finalizing the Zarr finalizes it,
+    rather than reporting the matching Zarr as identical and leaving it
+    "Pending".
+    """
+    client = zarr_dandiset.client
+    (asset,) = zarr_dandiset.dandiset.get_assets()
+    assert isinstance(asset, RemoteZarrAsset)
+    checksum = client.get(f"/zarr/{asset.zarr}/")["checksum"]
+    make_zarr_pending(asset)
+
+    events = _spy_zarr_iter_upload(mocker)
+    zarr_dandiset.upload(validation="skip")
+
+    assert events[-1]["status"] == "done"
+    zarr_info = client.get(f"/zarr/{asset.zarr}/")
+    assert zarr_info["status"] == "Complete"
+    assert zarr_info["checksum"] == checksum
+
+
+@pytest.mark.ai_generated
+def test_upload_zarr_deferred_ingestion(
+    caplog: pytest.LogCaptureFixture,
+    mocker: MockerFixture,
+    zarr_dandiset: SampleDandiset,
+) -> None:
+    """
+    Modifying an entry while the URL it was uploaded with is still valid makes
+    dandi-archive#3018 defer ingesting the Zarr.  The upload does not wait for
+    it, but reports the deferral, as does a rerun.
+    """
+    client = zarr_dandiset.client
+    (asset,) = zarr_dandiset.dandiset.get_assets()
+    assert isinstance(asset, RemoteZarrAsset)
+    if "ingestion_deferred_until" not in client.get(f"/zarr/{asset.zarr}/"):
+        pytest.skip("Server does not defer Zarr ingestion")
+    # Modify a chunk, whose path depends on the Zarr format version
+    chunk = next(
+        p
+        for p in (zarr_dandiset.dspath / "sample.zarr" / "arr_0").rglob("*")
+        if p.is_file() and not p.name.startswith(".") and p.name != "zarr.json"
+    )
+    chunk.write_bytes(b"x" * 64)
+
+    events = _spy_zarr_iter_upload(mocker)
+    zarr_dandiset.upload(validation="skip")
+
+    zarr_info = client.get(f"/zarr/{asset.zarr}/")
+    if (deferred_until := zarr_info["ingestion_deferred_until"]) is None:
+        # The URL expired before the modification was uploaded
+        pytest.skip("Server did not defer Zarr ingestion")
+    assert zarr_info["status"] == "Uploaded"
+    assert events[-1] == {
+        "status": "done",
+        "message": "server ingestion deferred",
+        "asset": anys.AnyInstance(RemoteZarrAsset),
+    }
+    assert not any(e["status"] == "Checksum mismatch" for e in events)
+    assert f"not before {deferred_until}" in caplog.text
+
+    events.clear()
+    zarr_dandiset.upload(validation="skip")
+    assert events[-1] == {
+        "status": "skipped",
+        "message": "identical; server ingestion deferred",
+        "asset": anys.AnyInstance(RemoteZarrAsset),
+    }
