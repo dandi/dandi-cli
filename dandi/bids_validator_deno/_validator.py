@@ -3,6 +3,7 @@
 
 from importlib.metadata import version
 import json
+import os
 from pathlib import Path
 import re
 from subprocess import CompletedProcess, TimeoutExpired, run
@@ -12,6 +13,8 @@ from typing import Optional
 from packaging.version import parse as parse_ver_str
 from pydantic import DirectoryPath, validate_call
 
+from dandi import get_logger
+from dandi.support.bids_schema import BIDS_SCHEMA_ENV
 from dandi.utils import find_parent_directory_containing
 from dandi.validate._types import (
     Origin,
@@ -26,6 +29,8 @@ from dandi.validate._types import (
 from ._bids_version import get_bids_version
 from ._models import BidsValidationResult, Issue
 from ._models import Severity as BidsSeverity
+
+lgr = get_logger()
 
 DISTRIBUTION_NAME = CMD = "bids-validator-deno"
 TIMEOUT = 600.0  # 10 minutes, in seconds
@@ -127,13 +132,17 @@ def _invoke_validator(args: list[str]) -> CompletedProcess:
     Notes
     -----
     - The text captured in `stdout` and `stderr` can be color encoded
+    - The :envvar:`BIDS_SCHEMA` environment variable is not passed on to the
+      validator, which would let it override the ``--schema`` option
     """
+    env = {k: v for k, v in os.environ.items() if k != BIDS_SCHEMA_ENV}
     try:
         result = run(
             args=[CMD, *args],
             capture_output=True,
             timeout=TIMEOUT,
             text=True,
+            env=env,
         )
     except TimeoutExpired as e:
         raise RuntimeError(
@@ -148,6 +157,7 @@ def bids_validate(
     config: Optional[dict] = None,
     ignore_nifti_headers: bool = False,
     recursive: bool = False,
+    schema: Optional[str] = None,
 ) -> list[ValidationResult]:
     """
     Validate a file directory as a BIDS dataset with the deno-compiled BIDS validator
@@ -166,6 +176,16 @@ def bids_validate(
     recursive : bool
         If `True`, validate datasets found in derivatives directories in addition to
         root dataset
+    schema : Optional[str]
+        The BIDS schema to validate against, passed as is as the `--schema` option of
+        the BIDS validator: e.g., a tag of a BIDS release (``"v1.10.0"``),
+        ``"stable"``, ``"latest"``, or the URL of a JSON schema.  (dandi itself
+        gives it the ``file:`` URL of its local copy of the requested schema; see
+        `dandi.support.bids_schema`.)  If `None`, the validator uses the schema it
+        is bundled with.  The :envvar:`BIDS_SCHEMA` environment variable is not
+        passed on to the validator.
+
+        .. versionadded:: 0.86.0
 
     Returns
     -------
@@ -175,8 +195,11 @@ def bids_validate(
     """
 
     try:
-        bv_result = _bids_validate(dir_, config, ignore_nifti_headers, recursive)
+        bv_result = _bids_validate(
+            dir_, config, ignore_nifti_headers, recursive, schema
+        )
     except ValidatorError as e:
+        lgr.debug("%s", e)
         return [
             ValidationResult(
                 id="BIDS.VALIDATOR_ERROR",
@@ -189,9 +212,11 @@ def bids_validate(
                 ),
                 scope=Scope.DATASET,
                 origin_result=e,
+                # A dataset that could not be validated must not pass validation
+                severity=Severity.ERROR,
                 dandiset_path=find_parent_directory_containing("dandiset.yaml", dir_),
                 dataset_path=dir_,
-                message="Deno-compiled BIDS validator failed in execution",
+                message=_get_validator_error_msg(e),
                 path=dir_,
             )
         ]
@@ -205,6 +230,7 @@ def _bids_validate(
     config: Optional[dict] = None,
     ignore_nifti_headers: bool = False,
     recursive: bool = False,
+    schema: Optional[str] = None,
 ) -> BidsValidationResult:
     """
     Validate a file directory as a BIDS dataset with the deno-compiled BIDS validator
@@ -223,6 +249,12 @@ def _bids_validate(
     recursive : bool
         If `True`, validate datasets found in derivatives directories in addition to
         root dataset
+    schema : Optional[str]
+        The BIDS schema to validate against, passed as is as the `--schema` option of
+        the BIDS validator: e.g., a tag of a BIDS release (``"v1.10.0"``),
+        ``"stable"``, ``"latest"``, or the URL of a JSON schema.  If `None`, the
+        validator will be invoked without the `--schema` option, i.e., it will use the
+        schema it is bundled with.
 
     Returns
     -------
@@ -250,6 +282,8 @@ def _bids_validate(
         conditional_ops.append("--ignoreNiftiHeaders")
     if recursive:
         conditional_ops.append("--recursive")
+    if schema is not None:
+        conditional_ops.extend(["--schema", schema])
 
     with TemporaryDirectory() as tmp_dir:
         if config is not None:
@@ -295,6 +329,20 @@ def _bids_validate(
 
     # Parse the content, in JSON format, of the outfile
     return BidsValidationResult.model_validate_json(outfile_content, strict=True)
+
+
+def _get_validator_error_msg(e: ValidatorError) -> str:
+    """
+    Produce a human-readable message for a failed execution of the BIDS validator: the
+    line in which Deno reports the uncaught error (e.g., that the schema could not be
+    loaded, from where, and why), else the first line written to stderr, or the exit
+    code if nothing was written there
+    """
+    msg = "Deno-compiled BIDS validator failed in execution"
+    if lines := strip_sgr(e.stderr).strip().splitlines():
+        line = next((ln for ln in lines if ln.startswith("error: ")), lines[0])
+        return f"{msg}: {line.strip()}"
+    return f"{msg} with exit code {e.returncode}"
 
 
 def get_version() -> str:

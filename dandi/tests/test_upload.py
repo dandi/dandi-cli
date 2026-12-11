@@ -41,12 +41,18 @@ from ..dandiapi import (
 )
 from ..dandiset import Dandiset
 from ..download import download
-from ..exceptions import BulkDeleteUnsupportedError, NotFoundError, UploadError
+from ..exceptions import (
+    BIDSSchemaUnavailableError,
+    BulkDeleteUnsupportedError,
+    NotFoundError,
+    UploadError,
+)
 from ..files import LocalFileAsset
 from ..files import zarr as zarr_files
 from ..files.zarr import ZarrAsset
 from ..pynwb_utils import make_nwb_file
-from ..upload import UploadExisting, UploadValidation
+from ..support import bids_schema
+from ..upload import UploadExisting, UploadValidation, upload
 from ..utils import list_paths, yaml_dump
 
 
@@ -350,6 +356,35 @@ def test_upload_bids_invalid(
     # Check existence of assets:
     dandiset = bids_dandiset_invalid.dandiset
     dandiset.get_asset_by_path("dataset_description.json")
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("validation", list(UploadValidation))
+def test_upload_bids_schema_unavailable(
+    mocker: MockerFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    validation: UploadValidation,
+) -> None:
+    """
+    A BIDS schema requested in BIDS_SCHEMA that cannot be obtained fails the upload
+    of a BIDS dataset before anything is uploaded
+    """
+    ds = tmp_path / "ds"
+    ds.mkdir()
+    (ds / dandiset_metadata_file).write_text("identifier: '000027'\n")
+    (ds / "dataset_description.json").write_text(
+        '{"Name": "test", "BIDSVersion": "1.10.0"}'
+    )
+    (ds / "README").write_text("A dataset\n")
+    monkeypatch.setenv("BIDS_SCHEMA", (tmp_path / "missing.json").as_uri())
+    monkeypatch.setattr(bids_schema, "_obtained", {})
+    # No DANDI instance is contacted
+    mocker.patch("dandi.upload.DandiAPIClient")
+    iter_upload_spy = mocker.spy(LocalFileAsset, "iter_upload")
+    with pytest.raises(BIDSSchemaUnavailableError, match="missing.json"):
+        upload([ds], validation=validation)
+    iter_upload_spy.assert_not_called()
 
 
 def test_upload_bids_validation_ignore(

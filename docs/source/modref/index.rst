@@ -51,6 +51,7 @@ Support functionality
 
    consts
    utils
+   support.bids_schema
    support.digests
 
 Test infrastructure

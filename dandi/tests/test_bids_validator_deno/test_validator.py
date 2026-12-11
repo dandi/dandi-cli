@@ -1,8 +1,10 @@
+import json
 from pathlib import Path
 from subprocess import CompletedProcess, TimeoutExpired
 from typing import Any, Optional
 from unittest.mock import ANY, patch
 
+from bidsschematools.schema import export_schema, load_schema
 from packaging.version import parse as parse_ver_str
 import pytest
 
@@ -311,10 +313,59 @@ class TestBidsValidate:
         assert result.origin.validator == Validator.bids_validator_deno
         assert result.scope == Scope.DATASET
         assert result.origin_result is validator_error
+        assert result.severity is Severity.ERROR
         assert result.dandiset_path is None
         assert result.dataset_path == tmp_path
-        assert result.message == "Deno-compiled BIDS validator failed in execution"
+        assert (
+            result.message
+            == "Deno-compiled BIDS validator failed in execution: Some error"
+        )
         assert result.path == tmp_path
+
+    @pytest.mark.ai_generated
+    @pytest.mark.parametrize(
+        "stderr, expected_msg",
+        [
+            # As written by bids-validator-deno 3.1.0 for `--schema bogus`, abridged
+            (
+                "TypeError: Invalid URL: 'bogus'\n"
+                "    at getSerialization (ext:deno_web/00_url.js:1:1270)\n"
+                "    at loadSchema (file:///src/setup/loadSchema.ts:19:5)\n"
+                "\x1b[0m\x1b[1m\x1b[31merror\x1b[0m: Uncaught (in promise) Error: "
+                "Failed to load schema from bogus: Invalid URL: 'bogus'\n"
+                "    at loadSchema (file:///src/setup/loadSchema.ts:30:11)\n",
+                "Deno-compiled BIDS validator failed in execution: "
+                "error: Uncaught (in promise) Error: "
+                "Failed to load schema from bogus: Invalid URL: 'bogus'",
+            ),
+            (
+                "\x1b[31mSomething\x1b[0m went wrong\n    at main\n",
+                "Deno-compiled BIDS validator failed in execution: "
+                "Something went wrong",
+            ),
+            (
+                "\n  \n",
+                "Deno-compiled BIDS validator failed in execution with exit code 3",
+            ),
+        ],
+    )
+    def test_validator_failure_msg(
+        self, stderr: str, expected_msg: str, tmp_path: Path
+    ) -> None:
+        """
+        The message of a failed execution gives the line in which Deno reports the
+        uncaught error, else the first line of stderr, without color codes, or the
+        exit code if there is nothing in stderr
+        """
+        validator_error = ValidatorError(
+            cmd=[CMD, str(tmp_path)], returncode=3, stdout="", stderr=stderr
+        )
+        with patch(
+            "dandi.bids_validator_deno._validator._bids_validate",
+            side_effect=validator_error,
+        ):
+            (result,) = bids_validate(tmp_path)
+        assert result.message == expected_msg
 
 
 # noinspection PyPep8Naming
@@ -393,6 +444,72 @@ class Test_BidsValidate:
         """
         result = _bids_validate(tmp_path)
         assert isinstance(result, BidsValidationResult)
+
+    @pytest.mark.ai_generated
+    def test_validate_local_schema(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """
+        The validator is given the URL of a local schema, and validates against it
+        """
+        monkeypatch.delenv("BIDS_SCHEMA", raising=False)
+        dataset = tmp_path / "dataset"
+        dataset.mkdir()
+        bundled_version = _bids_validate(dataset).summary.schemaVersion
+        schema = json.loads(export_schema(load_schema()))
+        if schema["schema_version"] != bundled_version:
+            pytest.skip(
+                f"The schema of bidsschematools ({schema['schema_version']}) is not "
+                f"the one bundled with {CMD} ({bundled_version})"
+            )
+        # Mark the schema to tell it from the bundled one
+        schema["schema_version"] = f"{bundled_version}+test"
+        schema_file = tmp_path / "schema.json"
+        schema_file.write_text(json.dumps(schema))
+        # The validator fetches the schema by URL
+        schema_url = schema_file.resolve().as_uri()
+
+        with patch(
+            "dandi.bids_validator_deno._validator._invoke_validator",
+            wraps=_invoke_validator,
+        ) as mock_invoke:
+            result = _bids_validate(dataset, schema=schema_url)
+
+        args = mock_invoke.call_args.args[0]
+        assert args[args.index("--schema") + 1] == schema_url
+        assert result.summary.schemaVersion == f"{bundled_version}+test"
+
+    @pytest.mark.ai_generated
+    def test_validate_invalid_schema(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """
+        A schema the validator cannot load makes it fail, which is reported as an
+        error
+        """
+        monkeypatch.delenv("BIDS_SCHEMA", raising=False)
+        (result,) = bids_validate(tmp_path, schema="no-such-schema")
+        assert result.id == "BIDS.VALIDATOR_ERROR"
+        assert result.severity is Severity.ERROR
+        assert isinstance(result.origin_result, ValidatorError)
+        cmd = result.origin_result.cmd
+        assert cmd[cmd.index("--schema") + 1] == "no-such-schema"
+
+    @pytest.mark.ai_generated
+    def test_env_not_passed_on(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """
+        The BIDS_SCHEMA environment variable is not passed on to the validator, in
+        which it would override the --schema option
+        """
+        monkeypatch.setenv("BIDS_SCHEMA", "no-such-schema")
+        assert isinstance(_bids_validate(tmp_path), BidsValidationResult)
+        (result,) = bids_validate(tmp_path, schema="another-schema")
+        assert result.id == "BIDS.VALIDATOR_ERROR"
+        assert result.message is not None
+        assert "another-schema" in result.message
+        assert "no-such-schema" not in result.message
 
     @pytest.mark.parametrize("ds_name", BIDS_TESTDATA_SELECTION)
     def test_validate_bids_examples(self, ds_name: str, bids_examples: Path) -> None:
