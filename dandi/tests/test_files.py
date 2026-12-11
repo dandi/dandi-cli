@@ -659,6 +659,36 @@ def test_validate_zarr_deep_via_excluded_dotfiles(tmp_path: Path) -> None:
 
 
 @pytest.mark.ai_generated
+def test_asset_kind_predicates(tmp_path: Path) -> None:
+    """`is_nwb`, `is_bids` and `is_ome` tell what an asset is, whatever
+    its class"""
+    mkpaths(tmp_path, "sub-1/sub-1.nwb", "sub-1/sub-1.mp4")
+    for name in ("sub-1/sub-1.nwb.zarr", "sub-1/sub-1.ome.zarr", "sub-1/sub-1.zarr"):
+        mkzarrnode(tmp_path / name)
+    bids = tmp_path / "bids"
+    mkpaths(bids, "sub-1/ecephys/sub-1_ecephys.nwb")
+    (bids / "dataset_description.json").write_text(
+        json.dumps({"Name": "Example", "BIDSVersion": "1.9.0"})
+    )
+    mkzarrnode(bids / "sub-1" / "micr" / "sub-1_sample-A_SPIM.ome.zarr")
+    found = find_dandi_files(tmp_path, dandiset_path=tmp_path)
+    assert {
+        df.path: (df.is_nwb, df.is_bids, df.is_ome)
+        for df in found
+        if isinstance(df, LocalAsset)
+    } == {
+        "sub-1/sub-1.nwb": (True, False, False),
+        "sub-1/sub-1.mp4": (False, False, False),
+        "sub-1/sub-1.nwb.zarr": (True, False, False),
+        "sub-1/sub-1.ome.zarr": (False, False, True),
+        "sub-1/sub-1.zarr": (False, False, False),
+        "bids/dataset_description.json": (False, True, False),
+        "bids/sub-1/ecephys/sub-1_ecephys.nwb": (True, True, False),
+        "bids/sub-1/micr/sub-1_sample-A_SPIM.ome.zarr": (False, True, True),
+    }
+
+
+@pytest.mark.ai_generated
 @pytest.mark.parametrize("zarr_format", [2, 3])
 def test_validate_deep_zarr_chunk_keys(tmp_path: Path, zarr_format: int) -> None:
     """The chunk keys of an array do not count towards the depth of a Zarr
