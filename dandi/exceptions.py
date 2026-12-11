@@ -7,8 +7,13 @@ failures, and version incompatibilities.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import requests
 from semantic_version import Version
+
+if TYPE_CHECKING:
+    from .metadata.terms import UnresolvedTerm
 
 
 class OrganizeImpossibleError(ValueError):
@@ -134,6 +139,18 @@ class UploadValidationError(UploadError):
     """An upload could not proceed because an asset failed validation."""
 
     pass
+
+
+class UnresolvedTermsError(UploadError):
+    """
+    Metadata has ontology terms that could not be resolved, so it must not be
+    uploaded (see `dandi.metadata.terms`)
+    """
+
+    def __init__(self, message: str, terms: list[UnresolvedTerm]) -> None:
+        super().__init__(message)
+        #: The terms that could not be resolved
+        self.terms = terms
 
 
 class ZarrIngestionError(RuntimeError):

@@ -32,6 +32,7 @@ from dandi.dandiapi import (
     set_asset_schema_key,
 )
 from dandi.metadata.core import get_default_metadata
+from dandi.metadata.terms import TermStatus, check_terms_resolved, find_unresolved_terms
 from dandi.misctypes import DUMMY_DANDI_ETAG, Digest, LocalReadableFile, P
 from dandi.utils import post_upload_size_check, pre_upload_size_check, yaml_load
 from dandi.validate._types import (
@@ -292,14 +293,21 @@ class LocalAsset(DandiFile):
             raise ValueError(
                 f"Unsupported schema version: {schema_version}; expected {current_version}"
             )
+        term_results: list[ValidationResult] = []
         try:
             asset = self.get_metadata(digest=self._DUMMY_DIGEST)
+            term_results = _unresolved_term_results(
+                asset, self.filepath, self.dandiset_path
+            )
             BareAsset(**asset.model_dump())
         except ValidationError as e:
             if devel_debug:
                 raise
-            return _pydantic_errors_to_validation_results(
-                e, self.filepath, scope=Scope.FILE
+            return (
+                _pydantic_errors_to_validation_results(
+                    e, self.filepath, scope=Scope.FILE
+                )
+                + term_results
             )
         except Exception as e:
             if devel_debug:
@@ -324,7 +332,7 @@ class LocalAsset(DandiFile):
                     dandiset_path=self.dandiset_path,
                 )
             ]
-        return []
+        return term_results
 
     def upload(
         self,
@@ -443,6 +451,7 @@ class LocalFileAsset(LocalAsset):
         # Avoid heavy import by importing within function:
         from dandi.support.digests import get_dandietag
 
+        check_terms_resolved(metadata)
         asset_path = metadata.setdefault("path", self.path)
         set_asset_schema_key(metadata)
         client = dandiset.client
@@ -934,6 +943,42 @@ def _get_latest_nwb_inspector_version() -> Version | None:
     if (project := get_project(repo="NeurodataWithoutBorders/nwbinspector")) is None:
         return None
     return Version(project["version"])
+
+
+def _unresolved_term_results(
+    metadata: BareAsset, file_path: Path, dandiset_path: Path | None
+) -> list[ValidationResult]:
+    """Report the ontology terms in ``metadata`` that could not be resolved
+
+    A term that does not exist is an error; one that could not be verified
+    (e.g., the ontology service could not be reached) is a warning, as it may
+    resolve later, but ``dandi upload`` refuses it until then.
+    """
+    results = []
+    for term in find_unresolved_terms(metadata):
+        if term.status is TermStatus.NOT_FOUND:
+            severity = Severity.ERROR
+            id_ = "DANDI.TERM_NOT_FOUND"
+            message = f"Ontology term {term.iri} was not found: {term.reason}"
+        else:
+            severity = Severity.WARNING
+            id_ = "DANDI.TERM_UNVERIFIED"
+            message = (
+                f"Ontology term {term.iri} could not be verified ({term.reason}); "
+                "the file cannot be uploaded until it is"
+            )
+        results.append(
+            ValidationResult(
+                origin=ORIGIN_VALIDATION_DANDI,
+                severity=severity,
+                id=id_,
+                scope=Scope.FILE,
+                path=file_path,
+                dandiset_path=dandiset_path,
+                message=message,
+            )
+        )
+    return results
 
 
 def _pydantic_errors_to_validation_results(

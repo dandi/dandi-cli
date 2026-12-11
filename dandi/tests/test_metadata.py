@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
 import dataclasses
 from datetime import datetime, timedelta
 from itertools import chain
@@ -8,7 +9,7 @@ from pathlib import Path
 import shutil
 from typing import Any
 
-from anys import ANY_AWARE_DATETIME, ANY_INT, AnyFullmatch, AnyIn
+from anys import ANY_AWARE_DATETIME, ANY_INT, AnyFullmatch
 from dandischema.consts import DANDI_SCHEMA_VERSION
 from dandischema.metadata import validate
 from dandischema.models import (
@@ -38,28 +39,31 @@ from pynwb import NWBHDF5IO, NWBFile, TimeSeries
 from pynwb.file import Subject
 import pytest
 from pytest_mock import MockerFixture
-import requests
 from semantic_version import Version
 
-from .fixtures import SampleDandiset
+from .fixtures import FakeOLS, SampleDandiset
 from .skip import mark
 from .. import __version__
 from ..consts import dandiset_metadata_file, metadata_nwb_subject_fields
 from ..dandiapi import RemoteBlobAsset
 from ..files import NWBBIDSAsset, dandi_file, find_bids_dataset_description
 from ..metadata import nwb as metadata_nwb
+from ..metadata import terms
 from ..metadata.core import prepare_metadata
 from ..metadata.nwb import get_metadata, nwb2asset
+from ..metadata.terms import TermStatus, find_unresolved_terms, get_term_status
 from ..metadata.util import (
-    SPECIES_NAME_SEPARATOR,
+    SPECIES_NAME_SOURCES,
+    SPECIES_REGISTRY_PATH,
     SpeciesRecord,
+    _load_species_registry,
     extract_age,
     extract_cellLine,
     extract_sex,
     extract_species,
     extract_wasDerivedFrom,
+    ncbitaxon_name,
     parse_age,
-    parse_purlobourl,
     process_ndtypes,
     species_map,
     timedelta2duration,
@@ -74,13 +78,6 @@ AGE_REFERENCE_TYPES = {
     "gestational": AgeReferenceType.GestationalReference,
     None: AgeReferenceType.BirthReference,
 }
-
-mark_xfail_ontobee = pytest.mark.xfail(
-    condition="not config.getoption('--scheduled')",
-    reason="Flaky ontobee site",
-    strict=False,
-    raises=requests.RequestException,
-)
 
 
 def test_get_metadata(simple1_nwb: Path, simple1_nwb_metadata: dict[str, Any]) -> None:
@@ -322,8 +319,6 @@ def test_timedelta2duration(td: timedelta, duration: str) -> None:
     assert timedelta2duration(td) == duration
 
 
-@mark_xfail_ontobee
-@mark.skipif_no_network
 @pytest.mark.parametrize(
     "filename, metadata",
     [
@@ -441,7 +436,6 @@ def test_timedelta2duration(td: timedelta, duration: str) -> None:
                 ],
                 "path": "/test/path",
             },
-            marks=pytest.mark.obolibrary,
         ),
         # add cellline exception to a new json object
         pytest.param(
@@ -484,11 +478,16 @@ def test_timedelta2duration(td: timedelta, duration: str) -> None:
                 ],
                 "path": "/test/path",
             },
-            marks=pytest.mark.obolibrary,
         ),
     ],
 )
-def test_prepare_metadata(filename: str, metadata: dict[str, Any]) -> None:
+def test_prepare_metadata(
+    fake_ols: FakeOLS, filename: str, metadata: dict[str, Any]
+) -> None:
+    # A species not in species_map, looked up in a fake OLS rather than online
+    fake_ols.add_term(
+        "http://purl.obolibrary.org/obo/NCBITaxon_1234175", "Cyperus bulbosus"
+    )
     data = prepare_metadata(metadata).model_dump(mode="json", exclude_none=True)
     with (METADATA_DIR / filename).open() as fp:
         data_as_dict = json.load(fp)
@@ -1026,47 +1025,72 @@ def test_brain_anatomy_unmatched_tokens_only() -> None:
     assert result is None
 
 
-@mark_xfail_ontobee
-@mark.skipif_no_network
+@pytest.fixture
+def xfail_if_unverified(
+    request: pytest.FixtureRequest,
+) -> Iterator[Callable[[str], None]]:
+    """
+    Look ontology terms up online, with no lookups remembered, and give a
+    function that marks the test as xfailed if the term with the given IRI
+    could not be verified (OLS could not be reached), unless running the
+    scheduled tests
+    """
+
+    def xfail_if_unverified(iri: str) -> None:
+        status = get_term_status(iri)
+        if (
+            status is not None
+            and status.status is TermStatus.UNVERIFIED
+            and not request.config.getoption("--scheduled")
+        ):
+            pytest.xfail(f"Could not reach OLS: {status.reason}")
+
+    terms._reset()
+    yield xfail_if_unverified
+    terms._reset()
+
+
+@pytest.mark.ai_generated
 @pytest.mark.obolibrary
+@mark.skipif_no_network
 @pytest.mark.parametrize(
-    "url,value",
+    "iri,name",
     [
-        (
-            "http://purl.obolibrary.org/obo/NCBITaxon_10090",
-            {"rdfs:label": "Mus musculus", "oboInOwl:hasExactSynonym": "House mouse"},
-        ),
-        (
-            "http://purl.obolibrary.org/obo/NCBITaxon_10116",
-            {
-                "rdfs:label": "Rattus norvegicus",
-                "oboInOwl:hasExactSynonym": AnyIn(
-                    ["Rat", "Rats", "Brown rat", "Norway rat"]
-                ),
-            },
-        ),
-        (
-            "http://purl.obolibrary.org/obo/NCBITaxon_28584",
-            {
-                "rdfs:label": "Drosophila suzukii",
-            },
-        ),
+        # no GenBank common name
+        ("http://purl.obolibrary.org/obo/NCBITaxon_1234175", "Cyperus bulbosus"),
+        # a GenBank common name, with its first letter upper-cased
+        ("http://purl.obolibrary.org/obo/NCBITaxon_9031", "Gallus gallus - Chicken"),
     ],
 )
-def test_parseobourl(url, value):
-    assert parse_purlobourl(url) == value
+def test_species_online(
+    xfail_if_unverified: Callable[[str], None], iri: str, name: str
+) -> None:
+    species = extract_species({"species": iri})
+    xfail_if_unverified(iri)
+    assert species is not None
+    assert species.model_dump(mode="json", exclude_none=True) == {
+        "identifier": iri,
+        "schemaKey": "SpeciesType",
+        "name": name,
+    }
 
 
-@mark_xfail_ontobee
+@pytest.mark.ai_generated
 @pytest.mark.obolibrary
 @mark.skipif_no_network
-def test_species():
-    m = {"species": "http://purl.obolibrary.org/obo/NCBITaxon_28584"}
-    assert extract_species(m).model_dump(mode="json", exclude_none=True) == {
-        "identifier": "http://purl.obolibrary.org/obo/NCBITaxon_28584",
-        "schemaKey": "SpeciesType",
-        "name": "Drosophila suzukii",
-    }
+@pytest.mark.parametrize("record", species_map, ids=lambda r: r.taxon_id)
+def test_species_map_against_ontology(
+    xfail_if_unverified: Callable[[str], None], record: SpeciesRecord
+) -> None:
+    # Every species in the registry is a current NCBITaxon term, and the names
+    # taken from the ontology are still the ones it gives
+    term = terms.lookup_term("ncbitaxon", record.uri)
+    xfail_if_unverified(record.uri)
+    assert term is not None, get_term_status(record.uri)
+    with SPECIES_REGISTRY_PATH.open(encoding="utf-8") as fp:
+        entry = json.load(fp)["terms"][record.uri]
+    if entry["name_from"] == "ontology":
+        assert ncbitaxon_name(term) == record.name
 
 
 # all of them should match the same record
@@ -1132,7 +1156,7 @@ def test_species_ferret(monkeypatch: pytest.MonkeyPatch, species: str) -> None:
     def fail(*_args: Any, **_kwargs: Any) -> None:
         raise AssertionError("species_map entries must not need a lookup")
 
-    monkeypatch.setattr("dandi.metadata.util.parse_purlobourl", fail)
+    monkeypatch.setattr("dandi.metadata.util.lookup_term", fail)
     species_rec = extract_species({"species": species})
     assert species_rec
     assert species_rec.model_dump(mode="json", exclude_none=True) == {
@@ -1144,19 +1168,71 @@ def test_species_ferret(monkeypatch: pytest.MonkeyPatch, species: str) -> None:
 
 
 @pytest.mark.ai_generated
-def test_species_unknown_iri_lookup_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    # An NCBITaxon IRI not in species_map whose label cannot be looked up
-    # still gets a name, as dandischema requires one
+@pytest.mark.parametrize(
+    "species",
+    [
+        "http://purl.obolibrary.org/obo/NCBITaxon_1234175",
+        "https://purl.obolibrary.org/obo/NCBITaxon_1234175/",
+        "HTTP://PURL.OBOLIBRARY.ORG/obo/NCBITaxon_1234175",
+    ],
+)
+def test_species_iri_normalized(fake_ols: FakeOLS, species: str) -> None:
+    iri = "http://purl.obolibrary.org/obo/NCBITaxon_1234175"
+    fake_ols.add_term(iri, "Cyperus bulbosus")
+    species_rec = extract_species({"species": species})
+    assert species_rec is not None
+    assert species_rec.model_dump(mode="json", exclude_none=True) == {
+        "identifier": iri,
+        "schemaKey": "SpeciesType",
+        "name": "Cyperus bulbosus",
+    }
+    assert fake_ols.queries == [iri]
+
+
+@pytest.mark.ai_generated
+def test_species_not_found(fake_ols: FakeOLS) -> None:
     iri = "http://purl.obolibrary.org/obo/NCBITaxon_999999999"
-
-    def fail(*_args: Any, **_kwargs: Any) -> None:
-        raise ConnectionError("no network")
-
-    monkeypatch.setattr("dandi.metadata.util.parse_purlobourl", fail)
     species_rec = extract_species({"species": iri})
     assert species_rec is not None
-    assert str(species_rec.identifier) == iri
     assert species_rec.name == iri
+    (unresolved,) = find_unresolved_terms(
+        {"species": species_rec.model_dump(mode="json")}
+    )
+    assert unresolved.status is TermStatus.NOT_FOUND
+    # A term that was not found is not looked up again
+    extract_species({"species": iri})
+    assert fake_ols.queries == [iri]
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "species,taxon_id,name",
+    [
+        # Species added to the registry from the archive: their names are kept
+        # as the archive already stores them, and free text now finds them
+        ("unidentified", "32644", "Unidentified"),
+        ("cattle", "9913", "Bos taurus - Cattle"),
+        ("Bos taurus", "9913", "Bos taurus - Cattle"),
+        ("Cricetulus aureus", "10029", "Cricetulus griseus - Cricetulus aureus"),
+        ("Drosophila suzukii", "28584", "Drosophila suzukii"),
+        (
+            "http://purl.obolibrary.org/obo/NCBITaxon_28584",
+            "28584",
+            "Drosophila suzukii",
+        ),
+    ],
+)
+def test_species_from_archive(
+    fake_ols: FakeOLS, species: str, taxon_id: str, name: str
+) -> None:
+    species_rec = extract_species({"species": species})
+    assert species_rec is not None
+    assert species_rec.model_dump(mode="json", exclude_none=True) == {
+        "identifier": f"http://purl.obolibrary.org/obo/NCBITaxon_{taxon_id}",
+        "schemaKey": "SpeciesType",
+        "name": name,
+    }
+    assert fake_ols.queries == []
 
 
 @pytest.mark.ai_generated
@@ -1295,15 +1371,159 @@ def test_species_map(record: SpeciesRecord) -> None:
     # all alternative names should be in lower case
     for key in record.common_names:
         assert key.lower() == key
-    assert SPECIES_NAME_SEPARATOR in record.name
     # verify that feeding a full "standard" name matches the correct one
-    for species in chain(
-        [record.scientific_name, record.genbank_common_name], record.common_names
-    ):
+    names = [record.name, record.scientific_name]
+    if record.genbank_common_name is not None:
+        names.append(record.genbank_common_name)
+    for species in chain(names, record.common_names):
         species_rec = extract_species({"species": species})
         assert species_rec
         assert str(species_rec.identifier) == record.uri
         assert species_rec.name == record.name
+
+
+@pytest.mark.ai_generated
+def test_species_registry_file() -> None:
+    with SPECIES_REGISTRY_PATH.open(encoding="utf-8") as fp:
+        data = json.load(fp)
+    assert data["format"] == 1
+    assert set(data["source"]) >= {"ontology", "release", "service", "retrieved"}
+    iris = list(data["terms"])
+    # sorted by taxon ID, for readable diffs
+    assert iris == sorted(iris, key=lambda iri: int(iri.rsplit("_", 1)[1]))
+    assert {e["name_from"] for e in data["terms"].values()} <= SPECIES_NAME_SOURCES
+    # one name per species, and one species per name
+    names = [record.name for record in species_map]
+    assert len(set(names)) == len(names) == len(iris)
+    assert [record.uri for record in species_map] == iris
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "terms_json,match",
+    [
+        ('{"format": 2, "terms": {}}', "unsupported format 2"),
+        (
+            '{"format": 1, "terms": {"http://purl.obolibrary.org/obo/UBERON_1": '
+            '{"name": "X", "name_from": "curated"}}}',
+            "is not an NCBITaxon IRI",
+        ),
+        (
+            '{"format": 1, "terms": {"http://purl.obolibrary.org/obo/NCBITaxon_1": '
+            '{"name": "X", "name_from": "curated", "synonyms": []}}}',
+            r"unknown keys \['synonyms'\]",
+        ),
+        (
+            '{"format": 1, "terms": {"http://purl.obolibrary.org/obo/NCBITaxon_1": '
+            '{"name": "X", "name_from": "guessed"}}}',
+            "invalid name_from 'guessed'",
+        ),
+        (
+            '{"format": 1, "terms": {"http://purl.obolibrary.org/obo/NCBITaxon_1": '
+            '{"name": "X", "name_from": "curated", "common_names": "x"}}}',
+            "invalid entry",
+        ),
+        (
+            '{"format": 1, "terms": {"http://purl.obolibrary.org/obo/NCBITaxon_1": '
+            '{"name": "X", "name_from": "curated"}, '
+            '"http://purl.obolibrary.org/obo/NCBITaxon_1": '
+            '{"name": "Y", "name_from": "curated"}}}',
+            "duplicate keys",
+        ),
+        ('{"format": 1}', "no 'terms' mapping"),
+        ("[]", "unsupported format None"),
+        (
+            '{"format": 1, "terms": {"http://purl.obolibrary.org/obo/NCBITaxon_1": "X"}}',
+            "invalid entry",
+        ),
+        (
+            '{"format": 1, "terms": {"http://purl.obolibrary.org/obo/NCBITaxon_1": '
+            '{"name": "X", "name_from": "curated"}, '
+            '"http://purl.obolibrary.org/obo/NCBITaxon_2": '
+            '{"name": "X", "name_from": "archive"}}}',
+            r"names given to more than one species: \['X'\]",
+        ),
+        (
+            '{"format": 1, "terms": {"http://purl.obolibrary.org/obo/NCBITaxon_1": '
+            '{"name": "X - ", "name_from": "curated"}}}',
+            "must be non-empty and have no leading or trailing whitespace",
+        ),
+    ],
+)
+def test_load_species_registry_rejects(
+    tmp_path: Path, terms_json: str, match: str
+) -> None:
+    path = tmp_path / "ncbitaxon.json"
+    path.write_text(terms_json)
+    with pytest.raises(ValueError, match=match):
+        _load_species_registry(path)
+
+
+@pytest.mark.ai_generated
+def test_load_species_registry(tmp_path: Path) -> None:
+    path = tmp_path / "ncbitaxon.json"
+    path.write_text(
+        json.dumps(
+            {
+                "format": 1,
+                "source": {},
+                "terms": {
+                    "http://purl.obolibrary.org/obo/NCBITaxon_9669": {
+                        "name": "Mustela putorius furo - Domestic ferret",
+                        "name_from": "ontology",
+                        "common_names": ["ferret"],
+                    },
+                    "http://purl.obolibrary.org/obo/NCBITaxon_28584": {
+                        "name": "Drosophila suzukii",
+                        "name_from": "archive",
+                    },
+                },
+            }
+        )
+    )
+    ferret, fly = _load_species_registry(path)
+    assert ferret == SpeciesRecord(
+        ("ferret",), None, "9669", "Mustela putorius furo - Domestic ferret"
+    )
+    assert fly == SpeciesRecord((), None, "28584", "Drosophila suzukii")
+    assert fly.scientific_name == "Drosophila suzukii"
+    assert fly.genbank_common_name is None
+    assert not fly.matches_name("drosophila")
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "label,synonyms,name",
+    [
+        ("Cyperus bulbosus", (), "Cyperus bulbosus"),
+        (
+            "Mustela putorius furo",
+            (
+                ("ferret", "layperson synonym"),
+                ("domestic ferret", "genbank common name"),
+            ),
+            "Mustela putorius furo - Domestic ferret",
+        ),
+        # only the first letter is upper-cased, unlike str.capitalize()
+        ("unidentified", (), "Unidentified"),
+        (
+            "Gallus gallus",
+            (("DNA-virus host", "genbank common name"),),
+            "Gallus gallus - DNA-virus host",
+        ),
+        # OLS's suffix telling homonyms apart is left out
+        ("Mus <genus>", (("mice", "genbank common name"),), "Mus - Mice"),
+        # a blank GenBank common name is ignored
+        ("Gallus gallus", ((" ", "genbank common name"),), "Gallus gallus"),
+    ],
+)
+def test_ncbitaxon_name(
+    label: str, synonyms: tuple[tuple[str, str | None], ...], name: str
+) -> None:
+    term = terms.OntologyTerm(
+        iri="http://purl.obolibrary.org/obo/NCBITaxon_1", label=label, synonyms=synonyms
+    )
+    assert ncbitaxon_name(term) == name
 
 
 @pytest.mark.ai_generated
@@ -1354,8 +1574,12 @@ def test_species_record_name_halves() -> None:
             "Taxon id '' .* must be numeric",
         ),
         (
-            {"name": "Mus musculus"},
-            "must be formatted as",
+            {"name": ""},
+            "Name '' .* must be non-empty",
+        ),
+        (
+            {"name": "Mus musculus - "},
+            "must be non-empty and have no leading or trailing whitespace",
         ),
         # An empty prefix starts every value, so the record would match every
         # lookup and break every other one.
