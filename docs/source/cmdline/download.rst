@@ -124,3 +124,6 @@ Options
     Because only part of a Zarr is fetched, extra local files are not deleted
     and the Zarr checksum of the result is not verified; the checksum of each
     individual downloaded entry still is.
+
+    See :ref:`partial_zarr` for how to download part of a Zarr and upload
+    changes to it.
