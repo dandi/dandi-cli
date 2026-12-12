@@ -39,7 +39,7 @@ from .test_helpers import (
     zarr_format_of,
 )
 from ..consts import DRAFT, MTIME_TOLERANCE, SyncMode, dandiset_metadata_file
-from ..dandiapi import RemoteZarrAsset
+from ..dandiapi import AssetType, RemoteZarrAsset
 from ..dandiarchive import DandisetURL, parse_dandi_url
 from ..download import (
     DownloadDirectory,
@@ -1768,6 +1768,63 @@ def test_downloader_zarr_filters(
         assert all(dl.zarr_entry_filter(p) for p in included)
         assert excluded is not None
         assert not any(dl.zarr_entry_filter(p) for p in excluded)
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "asset_path,leaves",
+    [
+        ("sub-1/file.txt", False),
+        # Dots that do not make up a whole component are fine
+        ("sub-1/..file.txt", False),
+        ("sub-1/.../file.txt", False),
+        ("../evil.txt", True),
+        ("sub-1/../../evil.txt", True),
+        # Only a leading slash is stripped, leaving "../evil.txt"
+        ("/../evil.txt", True),
+        # These leave the output directory on Windows
+        ("..\\evil.txt", True),
+        ("sub-1\\..\\..\\evil.txt", True),
+        ("\\evil.txt", True),
+        ("C:evil.txt", True),
+        ("C:/evil.txt", True),
+        ("\\\\host\\share\\evil.txt", True),
+    ],
+)
+def test_download_asset_path_leaving_output_dir(
+    tmp_path: Path, asset_path: str, leaves: bool
+) -> None:
+    """An asset path sent by the server cannot make us write outside of the
+    output directory: such an asset is reported as an error instead"""
+    asset = mock.Mock(path=asset_path, asset_type=AssetType.BLOB)
+    asset.get_raw_metadata.return_value = {
+        "digest": {"dandi:dandi-etag": "0" * 32 + "-1"},
+        "blobDateModified": "2026-01-01T00:00:00+00:00",
+    }
+    targets: list[Path] = []
+
+    def download_file(_downloader: Any, path: Path, **_kwargs: Any) -> Iterator[dict]:
+        targets.append(path)
+        yield {"status": "done"}
+
+    dl = _make_downloader("dandi://dandi/000027", tmp_path)
+    with mock.patch.object(
+        dl.url, "navigate", lambda **_: nullcontext((None, None, [asset]))
+    ), mock.patch.object(dandi.download, "_download_file", download_file):
+        records = list(dl.download_generator())
+    if leaves:
+        assert targets == []
+        assert records == [
+            {
+                "path": asset_path,
+                "status": "error",
+                "message": f"Refusing to download asset {asset_path!r}: its path"
+                " leads outside of the output directory",
+            }
+        ]
+    else:
+        assert targets == [tmp_path / "000027" / asset_path]
+        assert records == [{"status": "done", "path": str(Path("000027", asset_path))}]
 
 
 def _upload_zarrs(ds: SampleDandiset, *names_subdirs: tuple[str, str]) -> None:
