@@ -548,12 +548,6 @@ nothing), and so does any unrelated change.  Things to know:
 - `DANDI_TESTS_DJANGO_API_KEY` -- Admin DRF token for the externally-managed
   server pointed to by `DANDI_TESTS_API_URL`; required when the latter is set.
 
-- `DANDI_TESTS_NWB_ZARR_V2` -- The path to the BIDS iEEG dataset, whose
-  recording is an NWB file stored as Zarr v2, that
-  `tools/nwb-zarr-test-data/run.py` writes with
-  hdmf-zarr < 0.14, which the tests cannot write; the tests reading it are
-  skipped when it is not set.
-
 - `DANDI_TESTS_NO_VCR` — When set, the use of vcrpy to playback captured HTTP
   requests during testing will be disabled
 
