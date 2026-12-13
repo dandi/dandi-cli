@@ -25,7 +25,7 @@ from .. import get_logger
 from ..bids_validator_deno import _bids_version, bids_validate
 from ..consts import ZARR_MIME_TYPE, dandiset_metadata_file
 from ..dandiapi import AssetType, RemoteZarrAsset
-from ..exceptions import UnknownAssetError
+from ..exceptions import NWBDirectoryError, UnknownAssetError
 from ..files import (
     BIDSDatasetDescriptionAsset,
     DandisetMetadataFile,
@@ -1106,7 +1106,7 @@ def test_bids_dataset_description_bids_version(
     assert bids_dataset_description_problem(dd_path) == problem
     bidsdd = find_bids_dataset_description(ds_path / "sub-01", tmp_path)
 
-    def file_types(**kwargs: bool) -> dict[str, type]:
+    def file_types(**kwargs: Any) -> dict[str, type]:
         return {
             df.filepath.relative_to(ds_path).as_posix(): type(df)
             for df in find_dandi_files(tmp_path, dandiset_path=tmp_path, **kwargs)
@@ -1400,3 +1400,22 @@ class TestDataStandard:
         assert isinstance(zf, ZarrAsset)
         standards = _data_standards(zf.get_metadata())
         assert (self.OME_NGFF in standards) is expected
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("path", ["foo.nwb/bar.txt", "foo.nwb/"])
+def test_nwb_directory(tmp_path: Path, path: str) -> None:
+    """A directory named like an NWB file is an error"""
+    (tmp_path / dandiset_metadata_file).write_text("{}\n")
+    mkpaths(tmp_path, path, "baz.txt")
+    match = r"foo\.nwb: directory named like an NWB file .*\*\.nwb\.zarr"
+    with pytest.raises(NWBDirectoryError, match=match):
+        dandi_file(tmp_path / "foo.nwb", tmp_path)
+    with pytest.raises(NWBDirectoryError, match=match):
+        list(find_dandi_files(tmp_path, dandiset_path=tmp_path, allow_all=True))
+    nwb_directories: list[Path] = []
+    dfs = find_dandi_files(
+        tmp_path, dandiset_path=tmp_path, nwb_directories=nwb_directories
+    )
+    assert [df.filepath for df in dfs] == []
+    assert nwb_directories == [tmp_path / "foo.nwb"]

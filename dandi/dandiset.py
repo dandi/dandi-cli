@@ -157,10 +157,19 @@ class Dandiset:
             )
         return id_
 
-    def assets(self, allow_all: bool = False) -> AssetView:
+    def assets(
+        self, allow_all: bool = False, nwb_directories: list[Path] | None = None
+    ) -> AssetView:
+        """
+        The assets in the Dandiset; see `find_dandi_files()` for
+        ``nwb_directories``
+        """
         data = {}
         for df in find_dandi_files(
-            self.path, dandiset_path=self.path, allow_all=allow_all
+            self.path,
+            dandiset_path=self.path,
+            allow_all=allow_all,
+            nwb_directories=nwb_directories,
         ):
             if isinstance(df, DandisetMetadataFile):
                 continue

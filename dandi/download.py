@@ -473,7 +473,11 @@ class Downloader:
             return []
         to_delete = []
         for df in find_dandi_files(
-            self.output_path, dandiset_path=self.output_path, allow_all=True
+            self.output_path,
+            dandiset_path=self.output_path,
+            allow_all=True,
+            # Not assets, so not deleted
+            nwb_directories=[],
         ):
             if not isinstance(df, LocalAsset):
                 continue

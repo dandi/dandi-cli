@@ -345,7 +345,7 @@ def find_files(
             if not exclude_path(p):
                 if op.islink(p) and op.isdir(p):
                     lgr.warning(
-                        "%s: Ignoring unsupported symbolic link to directory", path
+                        "%s: Ignoring unsupported symbolic link to directory", p
                     )
                 else:
                     yield p

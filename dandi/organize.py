@@ -29,7 +29,7 @@ import ruamel.yaml
 from . import get_logger
 from .consts import dandi_layout_fields
 from .dandiset import Dandiset
-from .exceptions import OrganizeImpossibleError
+from .exceptions import NWBDirectoryError, OrganizeImpossibleError
 from .utils import (
     AnyPath,
     Parallel,
@@ -770,6 +770,33 @@ def _get_non_unique_paths(metadata):
     return non_unique
 
 
+def find_nwb_paths(paths: AnyPath | Sequence[AnyPath]) -> list[str]:
+    """Find NWB files (:file:`*.nwb`) among and under ``paths`` (a path, or
+    paths, as `find_files()` takes)
+
+    A directory named like an NWB file (:file:`*.nwb`) raises
+    `NWBDirectoryError`, as an NWB file stored as Zarr must be named
+    :file:`*.nwb.zarr`.
+    """
+    nwb_regex = r"\.nwb\Z"
+    found: list[str] = []
+
+    def add(path: str) -> None:
+        if op.isdir(path):
+            raise NWBDirectoryError(path)
+        found.append(path)
+
+    if isinstance(paths, (str, os.PathLike)):
+        paths = [paths]
+    for p in map(str, paths):
+        if op.isdir(p) and re.search(nwb_regex, p.rstrip("/" + os.sep)):
+            add(p.rstrip("/" + os.sep))
+        else:
+            for q in find_files(nwb_regex, paths=[p], dirs=True, dirs_avoid=nwb_regex):
+                add(q)
+    return found
+
+
 def detect_link_type(srcfile: AnyPath, destdir: AnyPath) -> FileOperationMode:
     """
     Determine what type of links the filesystem will let us make from the file
@@ -886,7 +913,7 @@ def organize(
         metadata = load_jsonl(paths[0])
         link_test_file = metadata[0]["path"]
     else:
-        paths = list(find_files(r"\.nwb\Z", paths=paths))
+        paths = find_nwb_paths(paths)
         duplicates = [path for path, count in Counter(paths).items() if count > 1]
         if duplicates:
             msg = ", ".join(duplicates[:3])

@@ -23,7 +23,7 @@ from dandi.consts import (
     BIDS_IGNORE_FILE,
     dandiset_metadata_file,
 )
-from dandi.exceptions import UnknownAssetError
+from dandi.exceptions import NWBDirectoryError, UnknownAssetError
 
 from ._private import BIDSFileFactory, DandiFileFactory
 from .bases import (
@@ -79,6 +79,7 @@ def find_dandi_files(
     dandiset_path: str | Path | None = None,
     allow_all: bool = False,
     include_metadata: bool = False,
+    nwb_directories: list[Path] | None = None,
 ) -> Iterator[DandiFile]:
     """
     Yield all DANDI files at or under the paths in ``paths`` (which may be
@@ -102,6 +103,10 @@ def find_dandi_files(
         `dandi.files.bids`.  Otherwise it is regular DANDI layout, and a warning
         says why.
 
+    A directory named :file:`*.nwb` raises `NWBDirectoryError` (unless
+    ``nwb_directories`` is given), as NWB files stored as Zarr must be named
+    :file:`*.nwb.zarr`.  Symbolic links to directories are ignored.
+
     :param dandiset_path:
         The path to the root of the Dandiset in which the paths are located.
         All paths in ``paths`` must be equal to or subpaths of
@@ -115,6 +120,10 @@ def find_dandi_files(
         If true, the Dandiset's :file:`dandiset.yaml` file is returned as a
         `DandisetMetadataFile` instance.  If false, it is not returned at all
         (unless ``allow_all`` is true).
+    :param nwb_directories:
+        If given, directories named :file:`*.nwb` are appended to it, and
+        skipped, instead of raising `NWBDirectoryError`, so that a caller
+        scanning a whole Dandiset can raise it only for those it acts on.
     """
 
     # A pair of each file or directory being considered plus the most recent
@@ -150,9 +159,13 @@ def find_dandi_files(
                     bidsdd = bids
                     bids_roots.append(p)
                 path_queue.extend((q, bidsdd) for q in p.iterdir())
-            elif any(p.iterdir()):
+            elif p.suffix == ".nwb" or any(p.iterdir()):
                 try:
                     df = dandi_file(p, dandiset_path, bids_dataset_description=bidsdd)
+                except NWBDirectoryError:
+                    if nwb_directories is None:
+                        raise
+                    nwb_directories.append(p)
                 except UnknownAssetError:
                     # The directory does not have a recognized file extension
                     # (ie., it's not a Zarr or any other directory asset type
