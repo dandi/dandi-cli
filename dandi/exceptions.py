@@ -7,6 +7,8 @@ failures, and version incompatibilities.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import requests
 from semantic_version import Version
 
@@ -99,9 +101,19 @@ class NWBDirectoryError(UnknownAssetError):
     """A directory is named like an NWB file (:file:`*.nwb`)
 
     NWB files stored as Zarr must be named :file:`*.nwb.zarr` instead.
+    `dandi_file()`, `find_dandi_files()` (and thus ``dandi upload`` and
+    ``dandi validate``) and ``dandi organize`` raise it.
     """
 
-    pass
+    def __init__(self, path: str | Path) -> None:
+        super().__init__(path)
+        self.path = path
+
+    def __str__(self) -> str:
+        return (
+            f"{self.path}: directory named like an NWB file (*.nwb); an NWB file"
+            " stored as Zarr must be named *.nwb.zarr"
+        )
 
 
 class HTTP404Error(requests.HTTPError):

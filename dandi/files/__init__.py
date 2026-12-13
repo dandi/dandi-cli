@@ -104,8 +104,8 @@ def find_dandi_files(
 
     A directory named :file:`*.nwb.zarr` is an NWB file stored as Zarr (a
     `ZarrAsset` whose metadata is extracted from the NWB file, which is
-    validated as well), while one named :file:`*.nwb` is neither an asset nor
-    looked into, with a warning.  Symbolic links to directories are ignored.
+    validated as well), while one named :file:`*.nwb` raises
+    `NWBDirectoryError`.  Symbolic links to directories are ignored.
 
     :param dandiset_path:
         The path to the root of the Dandiset in which the paths are located.
@@ -155,13 +155,12 @@ def find_dandi_files(
                     bidsdd = bids
                     bids_roots.append(p)
                 path_queue.extend((q, bidsdd) for q in p.iterdir())
-            elif any(p.iterdir()):
+            elif p.suffix == ".nwb" or any(p.iterdir()):
                 try:
                     df = dandi_file(p, dandiset_path, bids_dataset_description=bidsdd)
-                except NWBDirectoryError as e:
-                    # Neither an NWB file nor a directory of other assets: do
-                    # not upload its files individually
-                    lgr.warning("%s: %s; ignoring it", p, e)
+                except NWBDirectoryError:
+                    # Not a directory of other assets either
+                    raise
                 except UnknownAssetError:
                     # The directory does not have a recognized file extension
                     # (ie., it's not a Zarr or any other directory asset type

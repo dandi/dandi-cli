@@ -46,10 +46,7 @@ class DandiFileType(Enum):
                 # Including NWB files stored as Zarr (*.nwb.zarr)
                 return DandiFileType.ZARR
             if path.suffix == ".nwb":
-                raise NWBDirectoryError(
-                    f"Directory has NWB file extension {path.suffix!r}; an NWB"
-                    " file stored as Zarr must be named *.nwb.zarr"
-                )
+                raise NWBDirectoryError(path)
             raise UnknownAssetError(
                 f"Directory has unrecognized suffix {path.suffix!r}"
             )

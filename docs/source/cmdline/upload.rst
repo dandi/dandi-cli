@@ -37,8 +37,8 @@ if you trust them enough to set the ``NUMCODECS_ALLOW_UNSAFE_PICKLE_DECODE=1``
 environment variable, as numcodecs requires.
 
 Symbolic links to directories, and thus to NWB files stored as Zarr, are not
-followed.  A directory named like an NWB file (:file:`*.nwb`) is not
-uploaded.
+followed.  A directory named like an NWB file (:file:`*.nwb`) is an error,
+as it is for ``dandi validate`` and ``dandi organize``.
 
 Options
 -------

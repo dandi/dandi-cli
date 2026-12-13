@@ -15,6 +15,7 @@ import ruamel.yaml
 from .xfail import mark_xfail_windows_python313_posixsubprocess
 from ..cli.cmd_organize import organize
 from ..consts import dandiset_metadata_file
+from ..exceptions import NWBDirectoryError
 from ..organize import (
     MAX_METADATA_ERRORS_SHOWN,
     CopyMode,
@@ -631,16 +632,18 @@ def test_create_unique_filenames_from_metadata_nwb_zarr() -> None:
 
 
 @pytest.mark.ai_generated
-def test_find_nwb_paths(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    """NWB files stored as Zarr are found, but not looked into, and
-    directories named like NWB files are ignored"""
-    for p in ["a.nwb.zarr/inner.nwb", "sub/b.nwb", "sub/c.nwb/inner.nwb", "d.txt"]:
+def test_find_nwb_paths(tmp_path: Path) -> None:
+    """NWB files stored as Zarr are found, but not looked into, and a
+    directory named like an NWB file is an error"""
+    for p in ["a.nwb.zarr/inner.nwb", "sub/b.nwb", "d.txt"]:
         (tmp_path / p).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / p).touch()
     expected = [str(tmp_path / "a.nwb.zarr"), str(tmp_path / "sub" / "b.nwb")]
     assert sorted(find_nwb_paths(str(tmp_path))) == expected
     assert sorted(find_nwb_paths([tmp_path])) == expected
-    assert "c.nwb: ignoring directory named like an NWB file" in caplog.text
+    (tmp_path / "sub" / "c.nwb").mkdir()
+    with pytest.raises(NWBDirectoryError, match=r"c\.nwb: directory named like"):
+        find_nwb_paths(tmp_path)
 
 
 @pytest.mark.ai_generated

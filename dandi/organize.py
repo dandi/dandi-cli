@@ -30,7 +30,7 @@ import ruamel.yaml
 from . import get_logger
 from .consts import dandi_layout_fields
 from .dandiset import Dandiset
-from .exceptions import OrganizeImpossibleError
+from .exceptions import NWBDirectoryError, OrganizeImpossibleError
 from .utils import (
     AnyPath,
     Parallel,
@@ -790,9 +790,10 @@ def find_nwb_paths(paths: AnyPath | Sequence[AnyPath]) -> list[str]:
     (:file:`*.nwb.zarr` directories) among and under ``paths`` (a path, or
     paths, as `find_files()` takes)
 
-    The files within NWB files stored as Zarr are not looked into, and
-    directories named like an NWB file (:file:`*.nwb`) are ignored with a
-    warning, as an NWB file stored as Zarr must be named :file:`*.nwb.zarr`.
+    The files within NWB files stored as Zarr are not looked into, and a
+    directory named like an NWB file (:file:`*.nwb`) raises
+    `NWBDirectoryError`, as an NWB file stored as Zarr must be named
+    :file:`*.nwb.zarr`.
     """
     nwb_regex = r"\.nwb(\.zarr)?\Z"
     found: list[str] = []
@@ -804,11 +805,7 @@ def find_nwb_paths(paths: AnyPath | Sequence[AnyPath]) -> list[str]:
         elif path.endswith(".nwb.zarr"):
             found.append(path)
         else:
-            lgr.warning(
-                "%s: ignoring directory named like an NWB file; an NWB file"
-                " stored as Zarr must be named *.nwb.zarr",
-                path,
-            )
+            raise NWBDirectoryError(path)
 
     if isinstance(paths, (str, os.PathLike)):
         paths = [paths]

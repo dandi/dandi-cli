@@ -1492,13 +1492,13 @@ def test_validate_bids_ieeg_nwb_zarr(
 
 
 @pytest.mark.ai_generated
-def test_nwb_directory(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    """A directory named like an NWB file is not an asset, and its files are
-    not either"""
+@pytest.mark.parametrize("path", ["foo.nwb/bar.txt", "foo.nwb/"])
+def test_nwb_directory(tmp_path: Path, path: str) -> None:
+    """A directory named like an NWB file is an error"""
     (tmp_path / dandiset_metadata_file).write_text("{}\n")
-    mkpaths(tmp_path, "foo.nwb/bar.txt", "baz.txt")
-    with pytest.raises(NWBDirectoryError, match=r"\*\.nwb\.zarr"):
+    mkpaths(tmp_path, path, "baz.txt")
+    match = r"foo\.nwb: directory named like an NWB file .*\*\.nwb\.zarr"
+    with pytest.raises(NWBDirectoryError, match=match):
         dandi_file(tmp_path / "foo.nwb", tmp_path)
-    dfs = find_dandi_files(tmp_path, dandiset_path=tmp_path, allow_all=True)
-    assert sorted(df.filepath.name for df in dfs) == ["baz.txt", dandiset_metadata_file]
-    assert "foo.nwb: Directory has NWB file extension" in caplog.text
+    with pytest.raises(NWBDirectoryError, match=match):
+        list(find_dandi_files(tmp_path, dandiset_path=tmp_path, allow_all=True))
