@@ -81,9 +81,6 @@ validate_cache = PersistentCache(
     envvar="DANDI_CACHE",
 )
 
-#: How to install hdmf-zarr >= 0.14 (the first release reading Zarr v3, and
-#: Zarr v2 with zarr-python 3), the optional dependency (in the ``zarr`` extra)
-#: for reading NWB files stored as Zarr, which requires Python >= 3.12
 NWB_ZARR_INSTALL_HINT = (
     "NWB files stored as Zarr need hdmf-zarr >= 0.14: install it with "
     "`pip install 'dandi[zarr]'`."
@@ -91,8 +88,6 @@ NWB_ZARR_INSTALL_HINT = (
     else "NWB files stored as Zarr need hdmf-zarr >= 0.14, and thus Python >= 3.12."
 )
 
-#: The environment variable with which numcodecs, and dandi, allow decoding
-#: data stored with the pickle codec
 PICKLE_DECODE_ENVVAR = "NUMCODECS_ALLOW_UNSAFE_PICKLE_DECODE"
 
 F = TypeVar("F", bound=Callable[..., Any])
@@ -165,7 +160,7 @@ def get_nwb_zarr_reading_problem(path: str | Path) -> str | None:
     except ImportError as e:
         return f"hdmf-zarr is not installed ({e}).  {NWB_ZARR_INSTALL_HINT}"
     if not hasattr(hdmf_zarr, "NWBZarrV2IO"):
-        # Added in hdmf-zarr 0.14, which reads Zarr v3, and Zarr v2 with it
+        # Added in hdmf-zarr 0.14
         return f"hdmf-zarr {hdmf_zarr.__version__} is too old.  {NWB_ZARR_INSTALL_HINT}"
     path = Path(path)
     if pickle_decoding_allowed():
@@ -276,14 +271,12 @@ def _get_nwbinspector_ignore(filepath: str | Path) -> list[str] | None:
     # Avoid circular import by importing within function:
     from .files.bases import _get_nwb_inspector_version
 
-    # Stop ignoring it once nwbinspector > 0.7.2 is required
     if (
         _get_nwb_inspector_version() > Version("0.7.2")
         or get_zarr_format_version(Path(filepath)) != "3"
     ):
         return None
-    # check_large_dataset_compression crashes on Zarr v3 arrays (`compressor`
-    # is not available for Zarr format 3 arrays); fixed by
+    # Crashes on Zarr v3 arrays until
     # https://github.com/NeurodataWithoutBorders/nwbinspector/pull/767
     ignore = ["check_large_dataset_compression"]
     lgr.debug(
@@ -312,8 +305,6 @@ def _open_nwb_io(path: str | Path | Readable) -> Iterator[HDMFIO]:
 
 def _is_zarr_array(value: Any) -> bool:
     """Whether ``value`` is a (lazily read) Zarr array"""
-    # Not importing zarr only for this check: it is imported (by hdmf-zarr)
-    # once an NWB file stored as Zarr is read
     return (zarr := sys.modules.get("zarr")) is not None and isinstance(
         value, zarr.Array
     )
@@ -1256,11 +1247,7 @@ def validate(path: str | Path, devel_debug: bool = False) -> list[ValidationResu
         # Validates against the namespaces cached in the file; pynwb falls back
         # to its own namespaces if the file has none cached
         if is_nwb_zarr(path):
-            # pynwb.validate(path=...) cannot open Zarr: it passes HDF5
-            # arguments (driver, aws_region) to ZarrIO.load_namespaces() (as of
-            # pynwb 4.2.0 and hdmf-zarr 0.14.0), and opens Zarr v2 with the
-            # wrong class for hdmf-zarr >= 0.14, so give it an open io, for
-            # which it also validates against the namespaces cached in the file.
+            # pynwb.validate(path=...) cannot open Zarr (as of pynwb 4.2.0)
             with open_nwb_zarr(path) as io:
                 error_outputs = pynwb.validate(io=io)
         else:
@@ -1326,8 +1313,6 @@ def ignore_benign_pynwb_warnings() -> None:
         "ignoring namespace '.*' because it already exists",
     ):
         warnings.filterwarnings("ignore", s, UserWarning)
-    # hdmf-zarr >= 0.14 warns about each of its fallbacks when zarr-python 3
-    # cannot read parts of an NWB file stored as Zarr v2
     warnings.filterwarnings(
         "ignore", category=UserWarning, module="hdmf_zarr.backend_zarrv2"
     )
@@ -1412,10 +1397,7 @@ def copy_nwb_file(src: str | Path, dest: str | Path) -> str:
 @memoize_path_unless_dir(metadata_cache)
 def nwb_has_external_links(filepath: str | Path | Readable) -> bool:
     if is_nwb_zarr(filepath):
-        # hdmf-zarr records the links of a group in its "_LINKS" attribute
-        # ("zarr_link" before hdmf-zarr 0.14), with the path of the target's
-        # file relative to the linking file, i.e. "." within the same file, as
-        # their source
+        # "zarr_link" before hdmf-zarr 0.14; "." is the same file
         return any(
             op.normpath(str(link.get("source", "."))) != "."
             for _, attrs in _walk_zarr_groups(Path(filepath))

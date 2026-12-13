@@ -83,7 +83,6 @@ class CopyMode(StrEnum):
             os.symlink(old_path, new_path)
         elif self is CopyMode.HARDLINK:
             if op.isdir(old_path):
-                # A directory cannot be hard-linked, but its files can
                 shutil.copytree(old_path, new_path, copy_function=os.link)
             else:
                 os.link(old_path, new_path)
@@ -226,7 +225,6 @@ def create_unique_filenames_from_metadata(
     # And some initial sanitization
     for r in metadata:
         # extract File name extension and place them into the records
-        # (r["path"] may be a Path)
         if str(r["path"]).endswith(".nwb.zarr"):
             r["extension"] = ".nwb.zarr"
         else:
@@ -958,7 +956,7 @@ def organize(
                 msg,
             )
             paths = list(set(paths))
-        # A regular file, if any, as a directory cannot be hard-linked
+        # Directories cannot be hard-linked
         link_test_file = next(
             (p for p in paths if not op.isdir(p)), paths[0] if paths else None
         )
@@ -1036,7 +1034,6 @@ def organize(
         else:
             raise AssertionError(f"Unhandled OrganizeInvalid member: {invalid!r}")
 
-    # NWB files stored as Zarr, which are directories
     zarr_paths = {m["path"] for m in metadata if op.isdir(m["path"])}
     if files_mode is FileOperationMode.SYMLINK and zarr_paths:
         raise ValueError(
@@ -1061,7 +1058,6 @@ def organize(
     if files_mode is FileOperationMode.AUTO:
         files_mode = detect_link_type(link_test_file, dandiset_path)
         if files_mode is FileOperationMode.SYMLINK and zarr_paths:
-            # Directories are not symlinked, see above
             zarr_files_mode = detect_link_type(
                 min(zarr_paths), dandiset_path, symlinks=False
             )
@@ -1167,7 +1163,6 @@ def organize(
 
         e_path = e["path"]
         e_abs_path = e_path
-        # In auto mode, NWB files stored as Zarr may not be symlinked like files
         mode = zarr_files_mode if e["path"] in zarr_paths else files_mode
 
         if not op.isabs(e_path):

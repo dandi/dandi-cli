@@ -43,7 +43,6 @@ class DandiFileType(Enum):
             if path.suffix in ZARR_EXTENSIONS:
                 if is_empty_zarr(path):
                     raise UnknownAssetError("Empty directories cannot be Zarr assets")
-                # Including NWB files stored as Zarr (*.nwb.zarr)
                 return DandiFileType.ZARR
             if path.suffix == ".nwb":
                 raise NWBDirectoryError(path)
@@ -92,7 +91,6 @@ class BIDSFileFactory(DandiFileFactory):
 
     CLASSES: ClassVar[Mapping[DandiFileType, type[BIDSAsset]]] = {
         DandiFileType.NWB: NWBBIDSAsset,
-        # Including NWB files stored as Zarr (ZarrAsset.is_nwb)
         DandiFileType.ZARR: ZarrBIDSAsset,
         DandiFileType.VIDEO: GenericBIDSAsset,
         DandiFileType.IMAGE: GenericBIDSAsset,

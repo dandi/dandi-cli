@@ -640,12 +640,9 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
         from dandi.pynwb_utils import get_nwb_zarr_reading_problem
 
         if (problem := get_nwb_zarr_reading_problem(self.filepath)) is not None:
-            # As any Zarr then, as before NWB files stored as Zarr were read
-            # (validation reports it as an error)
             lgr.warning("%s: not extracting NWB metadata: %s", self.filepath, problem)
             return None
         metadata = NWBAsset.get_metadata(self, digest, ignore_errors)
-        # As for any Zarr asset; dataStandard says it is NWB
         metadata.encodingFormat = ZARR_MIME_TYPE
         return metadata
 
@@ -846,9 +843,6 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
             missing_file_content=missing_file_content, **kwargs
         )
         if problem is not None:
-            # Validated as any Zarr then, as before NWB files stored as Zarr were
-            # read, saying why not as an NWB file (rather than with an error from
-            # each NWB validator failing to read it)
             errors.append(
                 ValidationResult(
                     origin=ORIGIN_VALIDATION_DANDI_ZARR,

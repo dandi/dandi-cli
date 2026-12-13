@@ -159,7 +159,6 @@ def find_dandi_files(
                 try:
                     df = dandi_file(p, dandiset_path, bids_dataset_description=bidsdd)
                 except NWBDirectoryError:
-                    # Not a directory of other assets either
                     raise
                 except UnknownAssetError:
                     # The directory does not have a recognized file extension

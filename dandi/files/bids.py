@@ -52,9 +52,8 @@ lgr = dandi.get_logger()
 BIDS_ASSET_ERRORS = ("BIDS.NON_BIDS_PATH_PLACEHOLDER",)
 BIDS_DATASET_ERRORS = ("BIDS.MANDATORY_FILE_MISSING_PLACEHOLDER",)
 
-#: The configuration of the BIDS validator.  BIDS does not know NWB files stored
-#: as Zarr (``*.nwb.zarr``) yet, so it would report every file in one as not
-#: part of BIDS; they are validated as NWB files and as Zarr instead.
+# Ignore the files in *.nwb.zarr until BIDS knows them:
+# https://github.com/bids-standard/bids-specification/pull/2587
 BIDS_VALIDATOR_CONFIG: dict[str, Any] = {
     "ignore": [{"code": "NOT_INCLUDED", "location": "**/*.nwb.zarr/**"}],
 }
@@ -535,14 +534,12 @@ class ZarrBIDSAsset(ZarrAsset, BIDSAsset):
     ) -> BareAsset:
         metadata = self.get_bids_metadata(digest)
         if (nwb_metadata := self._get_nwb_metadata(digest, ignore_errors)) is not None:
-            # An NWB file stored as Zarr: as for an NWBBIDSAsset
             metadata = BareAsset(
                 **{
                     **metadata.model_dump(),
                     **nwb_metadata.model_dump(exclude_none=True),
                 }
             )
-            # The dataStandard of the NWB metadata replaced the BIDS one
             self._add_bids_data_standard(metadata)
         metadata.encodingFormat = ZARR_MIME_TYPE
         if self.is_ome:

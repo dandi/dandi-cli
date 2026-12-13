@@ -86,8 +86,6 @@ def get_metadata(
                     else:
                         meta[key] = value
 
-    # An NWB file stored as Zarr is a directory, which is not Readable, and is
-    # read by path
     nwb: str | Path | Readable = r
     if isinstance(r, LocalReadableFile) and is_nwb_zarr(r.filepath):
         nwb = r.filepath
