@@ -6,8 +6,8 @@
 # which is removed when this script ends, however it ends:
 # - Python 3.11 with hdmf-zarr < 0.14, which writes the NWB file as Zarr v2 (run.py beside it),
 #   as hdmf-zarr >= 0.14 writes only Zarr v3;
-# - Python 3.13 with the dandi-cli this script is part of, which validates the dataset as BIDS,
-#   as NWB and as Zarr, and uploads it.
+# - Python 3.13 with the dandi-cli this script is part of, which validates the dataset and
+#   uploads it.
 #
 # The dataset goes into the folder $FOLDER (default: ieeg-nwb-zarr) of the Dandiset $DANDISET
 # (default: 000027) on the DANDI instance $DANDI_INSTANCE (default: dandi), e.g.

@@ -54,7 +54,7 @@ BIDS_DATASET_ERRORS = ("BIDS.MANDATORY_FILE_MISSING_PLACEHOLDER",)
 
 #: The configuration of the BIDS validator.  BIDS does not know NWB files stored
 #: as Zarr (``*.nwb.zarr``) yet, so it would report every file in one as not
-#: part of BIDS; they are validated as NWB files and as Zarr instead.
+#: part of BIDS.
 BIDS_VALIDATOR_CONFIG: dict[str, Any] = {
     "ignore": [{"code": "NOT_INCLUDED", "location": "**/*.nwb.zarr/**"}],
 }

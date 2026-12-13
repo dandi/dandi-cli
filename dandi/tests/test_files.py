@@ -952,6 +952,40 @@ def test_validate_deep_zarr_chunk_keys(tmp_path: Path, zarr_format: int) -> None
     assert zf._is_too_deep()
 
 
+@pytest.mark.ai_generated
+def test_validate_bids_nwb_zarr_files_included(tmp_path: Path) -> None:
+    """BIDS does not know NWB files stored as Zarr (*.nwb.zarr) yet, but the
+    files in one are not reported as not part of BIDS, while other unknown
+    files still are"""
+    (tmp_path / "dataset_description.json").write_text(
+        json.dumps({"Name": "Example", "BIDSVersion": "1.10.0"})
+    )
+    ieeg = tmp_path / "sub-1" / "ieeg"
+    ieeg.mkdir(parents=True)
+    zarr.save(ieeg / "sub-1_task-test_ieeg.nwb.zarr", np.arange(10))
+    (ieeg / "sub-1_task-test_ieeg.json").write_text(
+        json.dumps(
+            {
+                "TaskName": "test",
+                "SamplingFrequency": 10,
+                "PowerLineFrequency": 60,
+                "SoftwareFilters": "n/a",
+                "iEEGReference": "n/a",
+            }
+        )
+    )
+    (ieeg / "sub-1_task-test_channels.tsv").write_text(
+        "name\ttype\tunits\tlow_cutoff\thigh_cutoff\n0\tSEEG\tV\tn/a\tn/a\n"
+    )
+    (ieeg / "notes.txt").write_text("Not part of BIDS\n")
+    assert {
+        Path(r.path).relative_to(tmp_path).as_posix()
+        for df in find_dandi_files(tmp_path, dandiset_path=tmp_path)
+        for r in df.get_validation_errors()
+        if r.id == "BIDS.NOT_INCLUDED" and r.path is not None
+    } == {"sub-1/ieeg/notes.txt"}
+
+
 VALID_STORES_PATH = "data/zarr3_stores/valid_stores"
 
 
