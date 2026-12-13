@@ -57,5 +57,25 @@ dandi download --download dandiset.yaml "dandi://$DANDI_INSTANCE/$dandiset"
 
 cd "$dandiset"
 # The NWB file stores data with the pickle codec, as hdmf-zarr < 0.14 did
-NUMCODECS_ALLOW_UNSAFE_PICKLE_DECODE=1 dandi upload --existing skip "$folder"
+export NUMCODECS_ALLOW_UNSAFE_PICKLE_DECODE=1
+# BIDS does not know NWB files stored as Zarr (*.nwb.zarr) yet, so the BIDS validator may report
+# every file in one as not part of BIDS (NOT_INCLUDED): the dataset must have no other error,
+# and is then uploaded regardless of those.
+dandi validate --format json_lines "$folder" > "$sandbox/validation.jsonl" || true
+python - "$sandbox/validation.jsonl" << 'PYTHON'
+import json
+import sys
+
+with open(sys.argv[1]) as results:
+    errors = [
+        result
+        for result in map(json.loads, results)
+        if result["severity"] in ("ERROR", "CRITICAL")
+        and not (result["id"] == "BIDS.NOT_INCLUDED" and ".nwb.zarr/" in (result["path"] or ""))
+    ]
+for error in errors:
+    print(f"{error['id']}: {error['path']}: {error['message']}", file=sys.stderr)
+sys.exit(bool(errors))
+PYTHON
+dandi upload --existing skip --validation ignore "$folder"
 echo "Uploaded. Publish a new version of the Dandiset in its web page."
