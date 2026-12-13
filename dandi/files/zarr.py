@@ -840,29 +840,21 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
 
         content = missing_file_content != MissingFileContent.only_non_data
         if content and (problem := get_nwb_zarr_reading_problem(self.filepath)):
-            # Not validating the NWB content at all, rather than with an error
-            # from each validator failing to read it, but still its metadata
-            # and path
-            return (
-                super().get_validation_errors(
-                    missing_file_content=missing_file_content, **kwargs
+            # Validated as any Zarr then, as before NWB files stored as Zarr were
+            # read, saying why not as an NWB file (rather than with an error from
+            # each NWB validator failing to read it)
+            return super().get_validation_errors(
+                missing_file_content=missing_file_content, **kwargs
+            ) + [
+                ValidationResult(
+                    origin=ORIGIN_VALIDATION_DANDI_ZARR,
+                    severity=Severity.ERROR,
+                    id="dandi_zarr.nwb_unreadable",
+                    scope=Scope.FILE,
+                    path=self.filepath,
+                    message=f"Cannot validate NWB file stored as Zarr: {problem}",
                 )
-                + [
-                    ValidationResult(
-                        origin=ORIGIN_VALIDATION_DANDI_ZARR,
-                        severity=Severity.ERROR,
-                        id="dandi_zarr.nwb_unreadable",
-                        scope=Scope.FILE,
-                        path=self.filepath,
-                        message=f"Cannot validate NWB file stored as Zarr: {problem}",
-                    )
-                ]
-                + NWBAsset.get_validation_errors(
-                    self,
-                    missing_file_content=MissingFileContent.only_non_data,
-                    **kwargs,
-                )
-            )
+            ]
         return NWBAsset.get_validation_errors(
             self, missing_file_content=missing_file_content, **kwargs
         )

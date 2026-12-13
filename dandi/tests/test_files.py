@@ -441,15 +441,12 @@ def test_validate_nwb_zarr_without_hdmf_zarr(
     assert isinstance(df, ZarrAsset) and df.is_nwb
     monkeypatch.setitem(sys.modules, "hdmf_zarr", None)
     errors = df.get_validation_errors()
-    # Its path is still validated
-    assert [e.id for e in errors] == [
-        "dandi_zarr.nwb_unreadable",
-        "DANDI.NON_DANDI_FILENAME",
-        "DANDI.NON_DANDI_FOLDERNAME",
-    ]
+    # Validated as any Zarr (which this one is valid as), saying why not as NWB
+    assert [e.id for e in errors] == ["dandi_zarr.nwb_unreadable"]
     assert "hdmf-zarr is not installed" in str(errors[0].message)
     assert NWB_ZARR_INSTALL_HINT in str(errors[0].message)
-    # Content is not validated, so neither is its absence
+    # Without its content, which is not read, it is validated as any NWB file
+    # without content: its path only
     assert [
         e.id
         for e in df.get_validation_errors(
@@ -488,9 +485,11 @@ def test_validate_nwb_zarr_malformed(
     (zarr_path / "group" / "zarr.json").write_text("{bad")
     df = dandi_file(zarr_path, tmp_path)
     assert isinstance(df, ZarrAsset) and df.is_nwb
-    ids = [e.id for e in df.get_validation_errors()]
-    assert "dandi_zarr.nwb_unreadable" in ids
-    assert {"DANDI.NON_DANDI_FILENAME", "DANDI.NON_DANDI_FOLDERNAME"} <= set(ids)
+    # Validated as any Zarr, saying why not as NWB
+    assert [e.id for e in df.get_validation_errors()] == [
+        "zarr.invalid_zarr_json",
+        "dandi_zarr.nwb_unreadable",
+    ]
 
 
 @pytest.mark.ai_generated
