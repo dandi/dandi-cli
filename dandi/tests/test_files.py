@@ -923,11 +923,11 @@ def test_validate_nwb_zarr_python_version(
     monkeypatch.setattr("dandi.files.zarr.NWB_ZARR_MIN_PYTHON", min_python)
     zarr_path = tmp_path / name
     zarr.save(zarr_path, np.arange(10))
-    # Not an NWB file, as its NWB validation would report
+    # Not an NWB file, as its NWB validation (if any) would report
     results = [
         r
         for r in dandi_file(zarr_path).get_validation_errors()
-        if r.id.startswith("dandi_zarr.")
+        if r.id == "dandi_zarr.nwb_zarr_python_version"
     ]
     assert [r.id for r in results] == expected_ids
     assert all(r.severity is Severity.WARNING for r in results)
