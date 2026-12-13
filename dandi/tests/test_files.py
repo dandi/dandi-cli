@@ -19,7 +19,7 @@ from packaging.version import Version
 import pytest
 import zarr
 
-from .fixtures import SampleDandiset
+from .fixtures import IEEG_V2_NWB_ZARR_PATH, SampleDandiset
 from .test_helpers import TWO_ARRAY_ZARR_LAYOUT, zarr_format_of
 from .. import get_logger
 from ..bids_validator_deno import _bids_version, bids_validate
@@ -1400,3 +1400,28 @@ class TestDataStandard:
         assert isinstance(zf, ZarrAsset)
         standards = _data_standards(zf.get_metadata())
         assert (self.OME_NGFF in standards) is expected
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("zarr_format", [2, 3])
+def test_validate_bids_nwb_zarr(
+    bids_ieeg_v2: Path, tmp_path: Path, zarr_format: int
+) -> None:
+    """The BIDS validator ignores the files in an NWB file stored as Zarr in a
+    BIDS dataset, which BIDS does not know yet"""
+    # In a Dandiset, as in DANDI:000027
+    (tmp_path / dandiset_metadata_file).write_text("{}\n")
+    shutil.copytree(bids_ieeg_v2, tmp_path / "ieeg")
+    if zarr_format == 3:
+        nwb_zarr = tmp_path / "ieeg" / IEEG_V2_NWB_ZARR_PATH
+        shutil.rmtree(nwb_zarr)
+        group = zarr.open_group(nwb_zarr, mode="w", zarr_format=3)
+        group.create_array("acquisition/data", shape=(4,), dtype="int8")
+    errors = [
+        e.id
+        for df in find_dandi_files(tmp_path / "ieeg", dandiset_path=tmp_path)
+        for e in df.get_validation_errors()
+        if e.id.startswith("BIDS.")
+        and e.severity in (Severity.ERROR, Severity.CRITICAL)
+    ]
+    assert errors == []

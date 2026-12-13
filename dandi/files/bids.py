@@ -52,6 +52,16 @@ lgr = dandi.get_logger()
 BIDS_ASSET_ERRORS = ("BIDS.NON_BIDS_PATH_PLACEHOLDER",)
 BIDS_DATASET_ERRORS = ("BIDS.MANDATORY_FILE_MISSING_PLACEHOLDER",)
 
+# Ignore the files in *.nwb.zarr until BIDS knows them:
+# https://github.com/bids-standard/bids-specification/pull/2587
+BIDS_VALIDATOR_CONFIG: dict[str, Any] = {
+    "ignore": [
+        # Zarr v3 metadata files are taken for sidecars
+        {"code": code, "location": "**/*.nwb.zarr/**"}
+        for code in ("NOT_INCLUDED", "SIDECAR_WITHOUT_DATAFILE")
+    ],
+}
+
 
 def _load_dataset_description(filepath: Path) -> dict[str, Any] | None:
     """
@@ -251,7 +261,7 @@ class BIDSDatasetDescriptionAsset(LocalFileAsset):
 
                 # Obtain BIDS validation results of the entire dataset through the
                 # deno-compiled BIDS validator
-                v_results = bids_validate(self.bids_root)
+                v_results = bids_validate(self.bids_root, config=BIDS_VALIDATOR_CONFIG)
 
                 # Validation results from the deno BIDS validator with an additional
                 # hint, represented as a `ValidationResult` object, following

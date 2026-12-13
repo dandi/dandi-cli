@@ -132,6 +132,31 @@ def simple2_nwb(
     )
 
 
+#: The BIDS iEEG dataset that :file:`tools/nwb-zarr-test-data/run.py` writes,
+#: whose recording is an NWB file stored as Zarr v2 (by hdmf-zarr < 0.14)
+#: TODO: in a published version of DANDI:000027 instead
+IEEG_NWB_ZARR_V2_URL = "dandi://dandi-sandbox/219455/ieeg-nwb-zarr/"
+
+#: The path of that NWB file stored as Zarr in the dataset
+IEEG_V2_NWB_ZARR_PATH = (
+    "sub-mouse001/ses-session1/ieeg/sub-mouse001_ses-session1_task-test_ieeg.nwb.zarr"
+)
+
+
+@pytest.fixture(scope="session")
+def bids_ieeg_v2(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The BIDS iEEG dataset at `IEEG_NWB_ZARR_V2_URL`, whose recording
+    (`IEEG_V2_NWB_ZARR_PATH`) is an NWB file stored as Zarr v2"""
+    if os.environ.get("DANDI_TESTS_NONETWORK"):
+        pytest.skip("no network settings")
+    # Avoid heavy import by importing within function:
+    from ..download import download
+
+    path = tmp_path_factory.mktemp("bids_ieeg_v2")
+    download(IEEG_NWB_ZARR_V2_URL, path)
+    return path / "ieeg-nwb-zarr"
+
+
 @pytest.fixture(scope="session")
 def simple3_nwb(
     simple1_nwb_metadata: dict[str, Any], tmp_path_factory: pytest.TempPathFactory
