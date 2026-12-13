@@ -132,7 +132,7 @@ jobs:
       uses: actions/cache/restore@v4
       with:
         path: ${{ runner.temp }}/nwb-zarr-v2
-        key: nwb-zarr-v2-${{ hashFiles('dandi/tests/data/nwb_zarr/make_bids_ieeg_v2.py') }}
+        key: nwb-zarr-v2-${{ hashFiles('tools/nwb-zarr-test-data/run.py') }}
 
     - name: Set up Python 3.11 to write it
       if: steps.nwb-zarr-v2.outcome == 'success' && steps.nwb-zarr-v2.outputs.cache-hit != 'true'
@@ -149,7 +149,7 @@ jobs:
         "${{ steps.python311.outputs.python-path }}" -m venv "$venv"
         "$venv/bin/pip" install "hdmf-zarr >= 0.13, < 0.14"
         mkdir -p "$RUNNER_TEMP/nwb-zarr-v2"
-        "$venv/bin/python" dandi/tests/data/nwb_zarr/make_bids_ieeg_v2.py "$RUNNER_TEMP/nwb-zarr-v2"
+        "$venv/bin/python" tools/nwb-zarr-test-data/run.py "$RUNNER_TEMP/nwb-zarr-v2"
 
     - name: Cache it
       if: steps.python311.outcome == 'success'

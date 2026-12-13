@@ -550,7 +550,7 @@ nothing), and so does any unrelated change.  Things to know:
 
 - `DANDI_TESTS_NWB_ZARR_V2` -- The path to the BIDS iEEG dataset, whose
   recording is an NWB file stored as Zarr v2, that
-  `dandi/tests/data/nwb_zarr/make_bids_ieeg_v2.py` writes with
+  `tools/nwb-zarr-test-data/run.py` writes with
   hdmf-zarr < 0.14, which the tests cannot write; the tests reading it are
   skipped when it is not set.
 

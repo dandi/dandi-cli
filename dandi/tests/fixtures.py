@@ -152,7 +152,7 @@ def simple2_nwb_zarr(
 
 
 #: The path of the NWB file stored as Zarr v2 in the BIDS iEEG dataset that
-#: :file:`data/nwb_zarr/make_bids_ieeg_v2.py` writes
+#: :file:`tools/nwb-zarr-test-data/run.py` writes
 IEEG_V2_NWB_ZARR_PATH = (
     "sub-mouse001/ses-session1/ieeg/sub-mouse001_ses-session1_task-test_ieeg.nwb.zarr"
 )
@@ -161,7 +161,7 @@ IEEG_V2_NWB_ZARR_PATH = (
 @pytest.fixture(scope="session")
 def bids_ieeg_v2(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """A copy of the BIDS iEEG dataset at ``$DANDI_TESTS_NWB_ZARR_V2``, as
-    written by :file:`data/nwb_zarr/make_bids_ieeg_v2.py`, which the tests
+    written by :file:`tools/nwb-zarr-test-data/run.py`, which the tests
     cannot run, whose recording (`IEEG_V2_NWB_ZARR_PATH`) is an NWB file stored
     as Zarr v2 by hdmf-zarr < 0.14 (whose electrodes table stores its ``group``
     column with the pickle codec); needs hdmf-zarr >= 0.14"""
@@ -169,7 +169,7 @@ def bids_ieeg_v2(tmp_path_factory: pytest.TempPathFactory) -> Path:
     if not (src := os.environ.get("DANDI_TESTS_NWB_ZARR_V2")):
         pytest.skip(
             "DANDI_TESTS_NWB_ZARR_V2 is not set (see"
-            " dandi/tests/data/nwb_zarr/make_bids_ieeg_v2.py)"
+            " tools/nwb-zarr-test-data/run.py)"
         )
     dest = tmp_path_factory.mktemp("bids_ieeg_v2") / "ieeg"
     shutil.copytree(src, dest)

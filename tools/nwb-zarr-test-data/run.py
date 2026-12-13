@@ -1,20 +1,23 @@
-"""Write a BIDS iEEG dataset whose recording is an NWB file stored as Zarr v2,
-for the tests, which validate it as BIDS, as NWB and as Zarr
+"""
+Write a BIDS iEEG dataset whose recording is an NWB file stored as Zarr v2, into
+the folder given, which the tests of dandi-cli validate as BIDS, as NWB and as
+Zarr.
 
-The NWB file must be written by hdmf-zarr < 0.14 (and thus zarr-python 2, e.g.
-on Python 3.11), which writes Zarr v2, as all NWB files stored as Zarr were
-before hdmf-zarr 0.14: hdmf-zarr >= 0.14, which the tests need, writes only
-Zarr v3.  Hence the tests cannot write it themselves, but read the dataset
-from where the ``DANDI_TESTS_NWB_ZARR_V2`` environment variable says (as CI
-does, caching it), and skip the tests needing it without it::
+It must run with hdmf-zarr < 0.14 (and thus zarr-python 2, e.g. on Python
+3.11), which writes Zarr v2, as all NWB files stored as Zarr were before
+hdmf-zarr 0.14: hdmf-zarr >= 0.14, which the tests need, writes only Zarr v3.
+Hence the tests cannot write it themselves, but read it from where the
+``DANDI_TESTS_NWB_ZARR_V2`` environment variable says (as CI does, writing it
+with this script and caching it), and skip the tests needing it without it::
 
-    python -m venv /tmp/hdmf-zarr-0.13
+    python3.11 -m venv /tmp/hdmf-zarr-0.13
     /tmp/hdmf-zarr-0.13/bin/pip install "hdmf-zarr >= 0.13, < 0.14"
-    /tmp/hdmf-zarr-0.13/bin/python dandi/tests/data/nwb_zarr/make_bids_ieeg_v2.py /tmp/ieeg
+    /tmp/hdmf-zarr-0.13/bin/python tools/nwb-zarr-test-data/run.py /tmp/ieeg
     DANDI_TESTS_NWB_ZARR_V2=/tmp/ieeg pytest ...
 
-The electrodes table of the NWB file has a ``group`` column, which hdmf-zarr
-< 0.14 stores with the pickle codec.
+``run.sh`` beside it writes it and uploads it to DANDI:000027.  The electrodes
+table of the NWB file has a ``group`` column, which hdmf-zarr < 0.14 stores
+with the pickle codec.
 """
 
 from __future__ import annotations
