@@ -831,21 +831,25 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
             "schema_version": schema_version,
             "devel_debug": devel_debug,
         }
-        if not self._read_as_nwb:
-            return super().get_validation_errors(
-                missing_file_content=missing_file_content, **kwargs
-            )
-        # Avoid heavy import by importing within function:
-        from dandi.pynwb_utils import get_nwb_zarr_reading_problem
+        problem: str | None = None
+        if self._read_as_nwb:
+            if missing_file_content != MissingFileContent.only_non_data:
+                # Avoid heavy import by importing within function:
+                from dandi.pynwb_utils import get_nwb_zarr_reading_problem
 
-        content = missing_file_content != MissingFileContent.only_non_data
-        if content and (problem := get_nwb_zarr_reading_problem(self.filepath)):
+                problem = get_nwb_zarr_reading_problem(self.filepath)
+            if problem is None:
+                return NWBAsset.get_validation_errors(
+                    self, missing_file_content=missing_file_content, **kwargs
+                )
+        errors = super().get_validation_errors(
+            missing_file_content=missing_file_content, **kwargs
+        )
+        if problem is not None:
             # Validated as any Zarr then, as before NWB files stored as Zarr were
             # read, saying why not as an NWB file (rather than with an error from
             # each NWB validator failing to read it)
-            return super().get_validation_errors(
-                missing_file_content=missing_file_content, **kwargs
-            ) + [
+            errors.append(
                 ValidationResult(
                     origin=ORIGIN_VALIDATION_DANDI_ZARR,
                     severity=Severity.ERROR,
@@ -854,10 +858,8 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
                     path=self.filepath,
                     message=f"Cannot validate NWB file stored as Zarr: {problem}",
                 )
-            ]
-        return NWBAsset.get_validation_errors(
-            self, missing_file_content=missing_file_content, **kwargs
-        )
+            )
+        return errors
 
     def _is_too_deep(self) -> bool:
         """
