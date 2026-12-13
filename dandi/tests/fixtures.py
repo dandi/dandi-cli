@@ -151,21 +151,38 @@ def simple2_nwb_zarr(
     )
 
 
+#: The path of the NWB file stored as Zarr v2 in the BIDS iEEG dataset that
+#: :file:`data/nwb_zarr/make_bids_ieeg_v2.py` writes
+IEEG_V2_NWB_ZARR_PATH = (
+    "sub-mouse001/ses-session1/ieeg/sub-mouse001_ses-session1_task-test_ieeg.nwb.zarr"
+)
+
+
 @pytest.fixture(scope="session")
-def ecephys_v2_nwb_zarr(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """A copy of the NWB file stored as Zarr v2 by hdmf-zarr < 0.14 (whose
-    electrodes table stores its ``group`` column with the pickle codec) at
-    ``$DANDI_TESTS_NWB_ZARR_V2``, as written by
-    :file:`data/nwb_zarr/make_ecephys_v2.py`, which the tests cannot run; needs
-    hdmf-zarr >= 0.14"""
+def bids_ieeg_v2(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A copy of the BIDS iEEG dataset at ``$DANDI_TESTS_NWB_ZARR_V2``, as
+    written by :file:`data/nwb_zarr/make_bids_ieeg_v2.py`, which the tests
+    cannot run, whose recording (`IEEG_V2_NWB_ZARR_PATH`) is an NWB file stored
+    as Zarr v2 by hdmf-zarr < 0.14 (whose electrodes table stores its ``group``
+    column with the pickle codec); needs hdmf-zarr >= 0.14"""
     pytest.importorskip("hdmf_zarr", minversion="0.14")
     if not (src := os.environ.get("DANDI_TESTS_NWB_ZARR_V2")):
         pytest.skip(
             "DANDI_TESTS_NWB_ZARR_V2 is not set (see"
-            " dandi/tests/data/nwb_zarr/make_ecephys_v2.py)"
+            " dandi/tests/data/nwb_zarr/make_bids_ieeg_v2.py)"
         )
-    dest = tmp_path_factory.mktemp("ecephys_v2") / "ecephys_v2.nwb.zarr"
+    dest = tmp_path_factory.mktemp("bids_ieeg_v2") / "ieeg"
     shutil.copytree(src, dest)
+    return dest
+
+
+@pytest.fixture(scope="session")
+def ecephys_v2_nwb_zarr(
+    bids_ieeg_v2: Path, tmp_path_factory: pytest.TempPathFactory
+) -> Path:
+    """A copy of the NWB file stored as Zarr v2 of `bids_ieeg_v2`"""
+    dest = tmp_path_factory.mktemp("ecephys_v2") / "ecephys_v2.nwb.zarr"
+    shutil.copytree(bids_ieeg_v2 / IEEG_V2_NWB_ZARR_PATH, dest)
     return dest
 
 

@@ -19,11 +19,12 @@ import h5py
 import numpy as np
 from packaging.version import Version
 import pytest
+from pytest_mock import MockerFixture
 import zarr
 
-from .fixtures import SampleDandiset
+from .fixtures import IEEG_V2_NWB_ZARR_PATH, SampleDandiset
 from .test_helpers import TWO_ARRAY_ZARR_LAYOUT, zarr_format_of
-from .. import get_logger
+from .. import get_logger, pynwb_utils
 from ..bids_validator_deno import _bids_version, bids_validate
 from ..consts import ZARR_MIME_TYPE, dandiset_metadata_file
 from ..dandiapi import AssetType, RemoteZarrAsset
@@ -40,10 +41,10 @@ from ..files import (
     VideoAsset,
     ZarrAsset,
     ZarrBIDSAsset,
-    dandi_file,
-    find_bids_dataset_description,
-    find_dandi_files,
 )
+from ..files import bids as files_bids
+from ..files import dandi_file, find_bids_dataset_description, find_dandi_files
+from ..files import zarr as files_zarr
 from ..files.bases import _SCHEMA_BAREASSET_HAS_DATASTANDARD
 from ..files.bids import bids_dataset_description_problem
 from ..misctypes import DUMMY_DANDI_ETAG
@@ -546,6 +547,43 @@ def test_validate_nwb_zarr_v2_pickled_allowed(
     assert metadata.wasAttributedTo is not None
     assert metadata.wasAttributedTo[0].identifier == "mouse001"
     assert metadata.encodingFormat == ZARR_MIME_TYPE
+
+
+@pytest.mark.ai_generated
+def test_validate_bids_ieeg_nwb_zarr(
+    bids_ieeg_v2: Path,
+    tmp_path: Path,
+    mocker: MockerFixture,
+    allow_pickle_decoding: None,
+) -> None:
+    """An NWB file stored as Zarr in a BIDS iEEG dataset is validated as BIDS,
+    as NWB and as Zarr, BIDS not reporting the files in it as not part of
+    BIDS"""
+    (tmp_path / dandiset_metadata_file).write_text("identifier: '000027'\n")
+    shutil.copytree(bids_ieeg_v2, tmp_path / "ieeg")
+    nwb_zarr = tmp_path / "ieeg" / IEEG_V2_NWB_ZARR_PATH
+    validators = {
+        "BIDS": mocker.spy(files_bids, "bids_validate"),
+        "PyNWB": mocker.spy(pynwb_utils, "validate"),
+        "NWB Inspector": mocker.spy(pynwb_utils, "inspect_nwbfile"),
+        "Zarr": mocker.spy(files_zarr, "_validate_zarr2"),
+    }
+    results = []
+    for df in find_dandi_files(tmp_path, dandiset_path=tmp_path):
+        if df.filepath == nwb_zarr:
+            assert isinstance(df, ZarrBIDSAsset) and df.is_nwb and df.is_bids
+        results.extend(df.get_validation_errors())
+    assert {
+        name: [Path(c.args[0]) for c in spy.call_args_list]
+        for name, spy in validators.items()
+    } == {
+        "BIDS": [tmp_path / "ieeg"],
+        "PyNWB": [nwb_zarr],
+        "NWB Inspector": [nwb_zarr],
+        "Zarr": [nwb_zarr],
+    }
+    assert "BIDS.NOT_INCLUDED" not in [r.id for r in results]
+    assert [r.id for r in results if r.severity is Severity.ERROR] == []
 
 
 @pytest.mark.ai_generated
