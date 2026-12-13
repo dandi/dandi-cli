@@ -278,14 +278,14 @@ def test_get_nwb_extensions_no_specs(tmp_path: Path) -> None:
 
 
 @pytest.mark.ai_generated
-def test_nwb_zarr(nwb_zarr: Path) -> None:
-    """NWB files stored as Zarr (v3 or v2) are read like those in HDF5"""
-    assert is_nwb_zarr(nwb_zarr)
-    assert get_nwb_zarr_reading_problem(nwb_zarr) is None
-    assert get_nwb_version(nwb_zarr)
-    assert re.fullmatch(r"[0-9a-f-]{36}", get_object_id(nwb_zarr))
-    assert "Subject" in get_neurodata_types(nwb_zarr)
-    assert get_nwb_extensions(nwb_zarr) == {}
-    assert not nwb_has_external_links(nwb_zarr)
-    assert _get_pynwb_metadata(nwb_zarr)["subject_id"] == "mouse001"
-    assert pynwb_validate(nwb_zarr) == []
+def test_nwb_zarr(simple2_nwb_zarr: Path) -> None:
+    """NWB files stored as Zarr are read like those in HDF5"""
+    assert is_nwb_zarr(simple2_nwb_zarr)
+    assert get_nwb_zarr_reading_problem(simple2_nwb_zarr) is None
+    assert get_nwb_version(simple2_nwb_zarr)
+    assert re.fullmatch(r"[0-9a-f-]{36}", get_object_id(simple2_nwb_zarr))
+    assert "Subject" in get_neurodata_types(simple2_nwb_zarr)
+    assert get_nwb_extensions(simple2_nwb_zarr) == {}
+    assert not nwb_has_external_links(simple2_nwb_zarr)
+    assert _get_pynwb_metadata(simple2_nwb_zarr)["subject_id"] == "mouse001"
+    assert pynwb_validate(simple2_nwb_zarr) == []

@@ -51,7 +51,7 @@ from .consts import (
 from .exceptions import NWBZarrReadError
 from .files.zarr import get_zarr_format_version
 from .misctypes import Readable
-from .utils import get_module_version, is_url, pluralize
+from .utils import get_module_version, is_url
 from .validate._types import (
     Origin,
     OriginType,
@@ -88,8 +88,6 @@ NWB_ZARR_INSTALL_HINT = (
     else "NWB files stored as Zarr need hdmf-zarr >= 0.14, and thus Python >= 3.12."
 )
 
-PICKLE_DECODE_ENVVAR = "NUMCODECS_ALLOW_UNSAFE_PICKLE_DECODE"
-
 F = TypeVar("F", bound=Callable[..., Any])
 
 
@@ -125,35 +123,9 @@ def memoize_path_unless_dir(cache: PersistentCache) -> Callable[[F], F]:
     return decorator
 
 
-def pickle_decoding_allowed() -> bool:
-    """Whether decoding data stored with the pickle codec, which can execute
-    arbitrary code, was allowed as numcodecs allows it:
-    ``numcodecs.pickles.ALLOW_UNSAFE_PICKLE_DECODE``, set from the
-    ``NUMCODECS_ALLOW_UNSAFE_PICKLE_DECODE`` environment variable when
-    numcodecs is imported, or for numcodecs releases without it, that
-    environment variable"""
-    # Avoid heavy import by importing within function:
-    import numcodecs.pickles
-
-    if hasattr(numcodecs.pickles, "ALLOW_UNSAFE_PICKLE_DECODE"):
-        return bool(numcodecs.pickles.ALLOW_UNSAFE_PICKLE_DECODE)
-    return os.environ.get(PICKLE_DECODE_ENVVAR, "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-    }
-
-
-def get_nwb_zarr_reading_problem(path: str | Path) -> str | None:
-    """Why the NWB file stored as Zarr at ``path`` cannot be read, if it cannot
-
-    It cannot be read if hdmf-zarr >= 0.14, an optional dependency, is not
-    installed, or if it stores data with the pickle codec (as hdmf-zarr < 0.14
-    did for some columns, e.g. the ``group`` of the electrodes table) and
-    decoding such data, which can execute arbitrary code, was not allowed
-    (`pickle_decoding_allowed()`), which hdmf-zarr would otherwise report
-    less clearly, if at all.
-    """
+def _hdmf_zarr_problem() -> str | None:
+    """Why NWB files stored as Zarr cannot be read here, if they cannot:
+    hdmf-zarr >= 0.14, an optional dependency, is not installed"""
     try:
         # Avoid heavy import by importing within function:
         import hdmf_zarr
@@ -162,22 +134,37 @@ def get_nwb_zarr_reading_problem(path: str | Path) -> str | None:
     if not hasattr(hdmf_zarr, "NWBZarrV2IO"):
         # Added in hdmf-zarr 0.14
         return f"hdmf-zarr {hdmf_zarr.__version__} is too old.  {NWB_ZARR_INSTALL_HINT}"
-    path = Path(path)
-    if pickle_decoding_allowed():
+    return None
+
+
+def get_nwb_zarr_reading_problem(path: str | Path) -> str | None:
+    """Why the NWB file stored as Zarr at ``path`` cannot be read, if it cannot
+
+    It cannot be read if hdmf-zarr >= 0.14 is not installed, or if it is a
+    Zarr v2 file storing data with the pickle codec (as hdmf-zarr < 0.14 did,
+    e.g. for the ``group`` column of the electrodes table), which hdmf-zarr
+    does not decode, as that can execute arbitrary code.
+    """
+    if (problem := _hdmf_zarr_problem()) is not None:
+        return problem
+    if get_zarr_format_version(Path(path)) != "2":
         return None
+    # Avoid heavy import by importing within function:
+    from hdmf_zarr.backend_zarrv2 import UnsafePickleCodecError
+
     try:
-        pickled = get_pickled_zarr_arrays(path)
-    except (OSError, ValueError) as e:
-        return f"its Zarr metadata cannot be read: {type(e).__name__}: {e}"
-    if pickled:
+        with open_nwb_zarr(path) as io:
+            io.read()
+    except UnsafePickleCodecError:
         return (
-            f"it stores data with the pickle codec in "
-            f"{pluralize(len(pickled), 'array')} (e.g. {pickled[0]}), and decoding "
-            "it can execute arbitrary code.  If you trust this file, set the "
-            f"environment variable {PICKLE_DECODE_ENVVAR}=1 to allow it.  NWB "
-            "files stored as Zarr v3 (by hdmf-zarr >= 0.14) do not use the pickle "
-            "codec"
+            "it stores data with the pickle codec, as hdmf-zarr < 0.14 did, which "
+            "is not decoded as that can execute arbitrary code.  If you trust it, "
+            "convert it to Zarr v3 with hdmf_zarr.NWBZarrV2IO.convert_to_v3("
+            "..., allow_pickle=True)"
         )
+    except Exception:
+        # Reported by what reads it then
+        return None
     return None
 
 
@@ -185,10 +172,9 @@ def open_nwb_zarr(path: str | Path) -> HDMFIO:
     """Open the NWB file stored as Zarr at ``path`` for reading with its cached
     namespaces, with the hdmf-zarr IO class for its Zarr format
 
-    :raises NWBZarrReadError:
-        if `get_nwb_zarr_reading_problem()` finds that it cannot be read
+    :raises NWBZarrReadError: if hdmf-zarr >= 0.14 is not installed
     """
-    if (problem := get_nwb_zarr_reading_problem(path)) is not None:
+    if (problem := _hdmf_zarr_problem()) is not None:
         raise NWBZarrReadError(f"Cannot read NWB file stored as Zarr {path}: {problem}")
     # Avoid heavy import by importing within function:
     import hdmf_zarr
@@ -197,12 +183,7 @@ def open_nwb_zarr(path: str | Path) -> HDMFIO:
         # NWBZarrIO reads only Zarr v3
         return cast(
             HDMFIO,
-            hdmf_zarr.NWBZarrV2IO(
-                str(path),
-                mode="r",
-                load_namespaces=True,
-                allow_pickle=pickle_decoding_allowed(),
-            ),
+            hdmf_zarr.NWBZarrV2IO(str(path), mode="r", load_namespaces=True),
         )
     return cast(HDMFIO, hdmf_zarr.NWBZarrIO(str(path), mode="r", load_namespaces=True))
 
@@ -400,90 +381,6 @@ def _walk_zarr_groups(dirpath: Path) -> Iterator[tuple[Path, dict[str, Any]]]:
     for p, node in _walk_zarr_nodes(dirpath):
         if node.node_type == "group":
             yield p, node.attributes
-
-
-def _uses_pickle(array_metadata: dict[str, Any]) -> bool:
-    """Whether the Zarr array with the given metadata uses the pickle codec"""
-
-    def as_list(value: Any) -> list:
-        return value if isinstance(value, list) else []
-
-    def is_pickle(codec: Any) -> bool:
-        if not isinstance(codec, dict):
-            return False
-        if "pickle" in str(codec.get("id") or codec.get("name")):
-            return True
-        # The codecs nested in a codec, e.g. that of Zarr v3 sharding
-        configuration = codec.get("configuration")
-        return isinstance(configuration, dict) and any(
-            is_pickle(c)
-            for key in ("codecs", "index_codecs")
-            for c in as_list(configuration.get(key))
-        )
-
-    # Zarr v2 has a compressor and filters, Zarr v3 codecs
-    codecs = [
-        array_metadata.get("compressor"),
-        *as_list(array_metadata.get("filters")),
-        *as_list(array_metadata.get("codecs")),
-    ]
-    return any(is_pickle(c) for c in codecs)
-
-
-def _iter_consolidated_arrays(
-    metadata: dict[str, Any], prefix: str = ""
-) -> Iterator[tuple[str, dict[str, Any]]]:
-    """Yield the path and metadata of each array in the (possibly nested)
-    consolidated metadata of a Zarr v3 group"""
-    consolidated = metadata.get("consolidated_metadata")
-    if not isinstance(consolidated, dict):
-        return
-    nodes = consolidated.get("metadata")
-    if not isinstance(nodes, dict):
-        return
-    for key, node in nodes.items():
-        if isinstance(node, dict):
-            path = f"{prefix}{key}"
-            if node.get("node_type") == "array":
-                yield path, node
-            else:
-                yield from _iter_consolidated_arrays(node, f"{path}/")
-
-
-def get_pickled_zarr_arrays(dirpath: str | Path) -> list[str]:
-    """Paths (within it) of the arrays of the Zarr group at ``dirpath`` that
-    store their data with the pickle codec, per their metadata, or per the
-    consolidated metadata of the group, by which zarr may open them instead
-
-    :raises OSError, ValueError: if the Zarr metadata cannot be read
-    """
-    dirpath = Path(dirpath)
-    pickled = set()
-    for p, node in _walk_zarr_nodes(dirpath):
-        if node.node_type == "array" and _uses_pickle(node.metadata):
-            pickled.add(p.relative_to(dirpath).as_posix())
-        if p == dirpath:
-            # Zarr v3 consolidated metadata, in the group's zarr.json
-            pickled.update(
-                path
-                for path, metadata in _iter_consolidated_arrays(node.metadata)
-                if _uses_pickle(metadata)
-            )
-    # Zarr v2 consolidated metadata
-    if (zmetadata := dirpath / ".zmetadata").is_file():
-        with zmetadata.open(encoding="utf-8") as fp:
-            consolidated = json.load(fp)
-        if not isinstance(consolidated, dict):
-            raise ValueError(f"{zmetadata} does not hold a JSON object")
-        entries = consolidated.get("metadata")
-        for key, metadata in (entries if isinstance(entries, dict) else {}).items():
-            if (
-                key.endswith(".zarray")
-                and isinstance(metadata, dict)
-                and _uses_pickle(metadata)
-            ):
-                pickled.add(PurePosixPath(key).parent.as_posix())
-    return sorted(pickled)
 
 
 def _sanitize_nwb_version(

@@ -908,8 +908,7 @@ def test_validate_deep_zarr_without_zarr_python(
     "name, min_python, expected_ids",
     [
         ("example.nwb.zarr", (99, 0), ["dandi_zarr.nwb_zarr_python_version"]),
-        # (not an NWB file then)
-        ("example.nwb.zarr", (3, 0), ["dandi_zarr.nwb_unreadable"]),
+        ("example.nwb.zarr", (3, 0), []),
         ("example.zarr", (99, 0), []),
     ],
     ids=["nwb-zarr-old-python", "nwb-zarr-new-python", "plain-zarr"],
@@ -924,13 +923,14 @@ def test_validate_nwb_zarr_python_version(
     monkeypatch.setattr("dandi.files.zarr.NWB_ZARR_MIN_PYTHON", min_python)
     zarr_path = tmp_path / name
     zarr.save(zarr_path, np.arange(10))
-    results = dandi_file(zarr_path).get_validation_errors()
+    # Not an NWB file, as its NWB validation would report
+    results = [
+        r
+        for r in dandi_file(zarr_path).get_validation_errors()
+        if r.id.startswith("dandi_zarr.")
+    ]
     assert [r.id for r in results] == expected_ids
-    assert all(
-        r.severity is Severity.WARNING
-        for r in results
-        if r.id == "dandi_zarr.nwb_zarr_python_version"
-    )
+    assert all(r.severity is Severity.WARNING for r in results)
 
 
 @pytest.mark.ai_generated
@@ -1412,11 +1412,13 @@ ERROR_SEVERITIES = (Severity.ERROR, Severity.CRITICAL)
 
 
 @pytest.mark.ai_generated
-def test_nwb_zarr_asset(nwb_zarr: Path, tmp_path: Path) -> None:
-    """An NWB file stored as Zarr (v3 or v2) is a Zarr asset with the metadata
-    of the NWB file, validated as such"""
+def test_nwb_zarr_asset(simple2_nwb_zarr: Path, tmp_path: Path) -> None:
+    """An NWB file stored as Zarr is a Zarr asset with the metadata of the NWB
+    file, validated as such"""
     (tmp_path / dandiset_metadata_file).write_text("{}\n")
-    shutil.copytree(nwb_zarr, tmp_path / "sub-mouse001" / "sub-mouse001.nwb.zarr")
+    shutil.copytree(
+        simple2_nwb_zarr, tmp_path / "sub-mouse001" / "sub-mouse001.nwb.zarr"
+    )
     (df,) = find_dandi_files(tmp_path, dandiset_path=tmp_path)
     assert isinstance(df, ZarrAsset)
     assert df.is_nwb
@@ -1425,7 +1427,7 @@ def test_nwb_zarr_asset(nwb_zarr: Path, tmp_path: Path) -> None:
     assert [p.identifier for p in metadata.wasAttributedTo or []] == ["mouse001"]
     if _SCHEMA_BAREASSET_HAS_DATASTANDARD:
         nwb = _data_standards(metadata)[TestDataStandard.NWB]
-        assert nwb.version == get_nwb_version(nwb_zarr)
+        assert nwb.version == get_nwb_version(simple2_nwb_zarr)
     errors = df.get_validation_errors()
     assert [e.id for e in errors if e.severity in ERROR_SEVERITIES] == []
 
@@ -1445,9 +1447,8 @@ def test_nwb_zarr_unreadable(
         monkeypatch.setitem(sys.modules, "hdmf_zarr", None)
         expected = "hdmf-zarr"
     else:
-        request.getfixturevalue("disallow_pickle_decoding")
         source = request.getfixturevalue("bids_ieeg_v2") / IEEG_V2_NWB_ZARR_PATH
-        expected = "NUMCODECS_ALLOW_UNSAFE_PICKLE_DECODE=1"
+        expected = "convert_to_v3"
     shutil.copytree(source, tmp_path / "sample.nwb.zarr")
     df = dandi_file(tmp_path / "sample.nwb.zarr", tmp_path)
     assert isinstance(df, ZarrAsset)
@@ -1460,7 +1461,7 @@ def test_nwb_zarr_unreadable(
 @pytest.mark.ai_generated
 def test_validate_bids_ieeg_nwb_zarr(
     bids_ieeg_v2: Path,
-    allow_pickle_decoding: None,  # noqa: U100
+    simple2_nwb_zarr: Path,
     mocker: MockerFixture,
     tmp_path: Path,
 ) -> None:
@@ -1470,11 +1471,15 @@ def test_validate_bids_ieeg_nwb_zarr(
     # In a Dandiset, as in DANDI:000027
     (tmp_path / dandiset_metadata_file).write_text("{}\n")
     shutil.copytree(bids_ieeg_v2, tmp_path / "ieeg")
+    # With an NWB file which can be read, unlike the pickled one there
+    nwb_zarr = tmp_path / "ieeg" / IEEG_V2_NWB_ZARR_PATH
+    shutil.rmtree(nwb_zarr)
+    shutil.copytree(simple2_nwb_zarr, nwb_zarr)
     spies = [
         mocker.spy(files_bids, "bids_validate"),
         mocker.spy(pynwb_utils, "validate"),
         mocker.spy(pynwb_utils, "inspect_nwbfile"),
-        mocker.spy(files_zarr, "_validate_zarr2"),
+        mocker.spy(files_zarr, "_validate_zarr3"),
     ]
     dfs = list(find_dandi_files(tmp_path / "ieeg", dandiset_path=tmp_path))
     (df,) = [df for df in dfs if df.filepath.match(IEEG_V2_NWB_ZARR_PATH)]

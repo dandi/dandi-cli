@@ -166,8 +166,8 @@ IEEG_V2_NWB_ZARR_PATH = (
 def bids_ieeg_v2(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """The BIDS iEEG dataset at `IEEG_NWB_ZARR_V2_URL`, whose recording
     (`IEEG_V2_NWB_ZARR_PATH`) is an NWB file stored as Zarr v2 by hdmf-zarr
-    < 0.14 (with its electrodes' ``group`` column stored with the pickle
-    codec), which hdmf-zarr >= 0.14 cannot write; needs hdmf-zarr >= 0.14"""
+    < 0.14, with its electrodes' ``group`` column stored with the pickle codec,
+    so that it cannot be read; needs hdmf-zarr >= 0.14"""
     pytest.importorskip("hdmf_zarr", minversion="0.14")
     if os.environ.get("DANDI_TESTS_NONETWORK"):
         pytest.skip("no network settings")
@@ -177,42 +177,6 @@ def bids_ieeg_v2(tmp_path_factory: pytest.TempPathFactory) -> Path:
     path = tmp_path_factory.mktemp("bids_ieeg_v2")
     download(IEEG_NWB_ZARR_V2_URL, path)
     return path / "ieeg-nwb-zarr"
-
-
-@pytest.fixture(params=["v3", "v2"])
-def nwb_zarr(request: pytest.FixtureRequest) -> Path:
-    """An NWB file stored as Zarr v3, by hdmf-zarr >= 0.14 (`simple2_nwb_zarr`),
-    or as Zarr v2, by hdmf-zarr < 0.14 (that of `bids_ieeg_v2`, with pickled
-    data, decoding which is then allowed); not to be modified"""
-    if request.param == "v3":
-        path: Path = request.getfixturevalue("simple2_nwb_zarr")
-        return path
-    request.getfixturevalue("allow_pickle_decoding")
-    bids_ieeg: Path = request.getfixturevalue("bids_ieeg_v2")
-    return bids_ieeg / IEEG_V2_NWB_ZARR_PATH
-
-
-@pytest.fixture
-def allow_pickle_decoding(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Allow decoding data stored with the pickle codec, as numcodecs (and
-    dandi) allow it"""
-    # This module is loaded through dandi's pytest plugin wherever dandi is
-    # installed, which numcodecs (which comes with zarr-python) may not be
-    numcodecs_pickles = pytest.importorskip("numcodecs.pickles")
-    monkeypatch.setenv("NUMCODECS_ALLOW_UNSAFE_PICKLE_DECODE", "1")
-    monkeypatch.setattr(
-        numcodecs_pickles, "ALLOW_UNSAFE_PICKLE_DECODE", True, raising=False
-    )
-
-
-@pytest.fixture
-def disallow_pickle_decoding(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Disallow decoding data stored with the pickle codec, as by default"""
-    numcodecs_pickles = pytest.importorskip("numcodecs.pickles")
-    monkeypatch.delenv("NUMCODECS_ALLOW_UNSAFE_PICKLE_DECODE", raising=False)
-    monkeypatch.setattr(
-        numcodecs_pickles, "ALLOW_UNSAFE_PICKLE_DECODE", False, raising=False
-    )
 
 
 @pytest.fixture(scope="session")

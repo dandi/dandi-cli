@@ -55,7 +55,11 @@ BIDS_DATASET_ERRORS = ("BIDS.MANDATORY_FILE_MISSING_PLACEHOLDER",)
 # Ignore the files in *.nwb.zarr until BIDS knows them:
 # https://github.com/bids-standard/bids-specification/pull/2587
 BIDS_VALIDATOR_CONFIG: dict[str, Any] = {
-    "ignore": [{"code": "NOT_INCLUDED", "location": "**/*.nwb.zarr/**"}],
+    "ignore": [
+        # Zarr v3 metadata files are taken for sidecars
+        {"code": code, "location": "**/*.nwb.zarr/**"}
+        for code in ("NOT_INCLUDED", "SIDECAR_WITHOUT_DATAFILE")
+    ],
 }
 
 

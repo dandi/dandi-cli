@@ -88,11 +88,8 @@ class UnknownAssetError(ValueError):
 
 
 class NWBZarrReadError(RuntimeError):
-    """An NWB file stored as Zarr cannot be read here
-
-    hdmf-zarr is not installed, or too old for it, or it stores data with the
-    pickle codec and decoding such data was not allowed.
-    """
+    """An NWB file stored as Zarr cannot be read here, as hdmf-zarr >= 0.14 is
+    not installed"""
 
     pass
 
