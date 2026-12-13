@@ -136,21 +136,6 @@ def simple2_nwb(
     )
 
 
-@pytest.fixture(scope="session")
-def simple2_nwb_zarr(
-    simple1_nwb_metadata: dict[str, Any], tmp_path_factory: pytest.TempPathFactory
-) -> Path:
-    """Like ``simple2_nwb``, but stored as Zarr; needs hdmf-zarr >= 0.14"""
-    pytest.importorskip("hdmf_zarr", minversion="0.14")
-    return make_nwb_file(
-        tmp_path_factory.mktemp("simple2_zarr") / "simple2.nwb.zarr",
-        # As real files do; also tests reading their specifications
-        cache_spec=True,
-        subject=_simple2_subject(),
-        **simple1_nwb_metadata,
-    )
-
-
 #: The BIDS iEEG dataset that :file:`tools/nwb-zarr-test-data/run.py` writes,
 #: whose recording is an NWB file stored as Zarr v2 (by hdmf-zarr < 0.14)
 #: TODO: in a published version of DANDI:000027 instead
@@ -165,10 +150,7 @@ IEEG_V2_NWB_ZARR_PATH = (
 @pytest.fixture(scope="session")
 def bids_ieeg_v2(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """The BIDS iEEG dataset at `IEEG_NWB_ZARR_V2_URL`, whose recording
-    (`IEEG_V2_NWB_ZARR_PATH`) is an NWB file stored as Zarr v2 by hdmf-zarr
-    < 0.14, with its electrodes' ``group`` column stored with the pickle codec,
-    so that it cannot be read; needs hdmf-zarr >= 0.14"""
-    pytest.importorskip("hdmf_zarr", minversion="0.14")
+    (`IEEG_V2_NWB_ZARR_PATH`) is an NWB file stored as Zarr v2"""
     if os.environ.get("DANDI_TESTS_NONETWORK"):
         pytest.skip("no network settings")
     # Avoid heavy import by importing within function:
@@ -177,6 +159,21 @@ def bids_ieeg_v2(tmp_path_factory: pytest.TempPathFactory) -> Path:
     path = tmp_path_factory.mktemp("bids_ieeg_v2")
     download(IEEG_NWB_ZARR_V2_URL, path)
     return path / "ieeg-nwb-zarr"
+
+
+@pytest.fixture(scope="session")
+def simple2_nwb_zarr(
+    simple1_nwb_metadata: dict[str, Any], tmp_path_factory: pytest.TempPathFactory
+) -> Path:
+    """Like ``simple2_nwb``, but stored as Zarr; needs hdmf-zarr >= 0.14"""
+    pytest.importorskip("hdmf_zarr", minversion="0.14")
+    return make_nwb_file(
+        tmp_path_factory.mktemp("simple2_zarr") / "simple2.nwb.zarr",
+        # As real files do; also tests reading their specifications
+        cache_spec=True,
+        subject=_simple2_subject(),
+        **simple1_nwb_metadata,
+    )
 
 
 @pytest.fixture(scope="session")

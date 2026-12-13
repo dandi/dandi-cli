@@ -1447,6 +1447,7 @@ def test_nwb_zarr_unreadable(
         monkeypatch.setitem(sys.modules, "hdmf_zarr", None)
         expected = "hdmf-zarr"
     else:
+        pytest.importorskip("hdmf_zarr", minversion="0.14")
         source = request.getfixturevalue("bids_ieeg_v2") / IEEG_V2_NWB_ZARR_PATH
         expected = "convert_to_v3"
     shutil.copytree(source, tmp_path / "sample.nwb.zarr")
@@ -1513,3 +1514,28 @@ def test_nwb_directory(tmp_path: Path, path: str) -> None:
     )
     assert [df.filepath for df in dfs] == []
     assert nwb_directories == [tmp_path / "foo.nwb"]
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("zarr_format", [2, 3])
+def test_validate_bids_nwb_zarr(
+    bids_ieeg_v2: Path, tmp_path: Path, zarr_format: int
+) -> None:
+    """The BIDS validator ignores the files in an NWB file stored as Zarr in a
+    BIDS dataset, which BIDS does not know yet"""
+    # In a Dandiset, as in DANDI:000027
+    (tmp_path / dandiset_metadata_file).write_text("{}\n")
+    shutil.copytree(bids_ieeg_v2, tmp_path / "ieeg")
+    if zarr_format == 3:
+        nwb_zarr = tmp_path / "ieeg" / IEEG_V2_NWB_ZARR_PATH
+        shutil.rmtree(nwb_zarr)
+        group = zarr.open_group(nwb_zarr, mode="w", zarr_format=3)
+        group.create_array("acquisition/data", shape=(4,), dtype="int8")
+    errors = [
+        e.id
+        for df in find_dandi_files(tmp_path / "ieeg", dandiset_path=tmp_path)
+        for e in df.get_validation_errors()
+        if e.id.startswith("BIDS.")
+        and e.severity in (Severity.ERROR, Severity.CRITICAL)
+    ]
+    assert errors == []
