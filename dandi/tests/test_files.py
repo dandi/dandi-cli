@@ -1112,7 +1112,7 @@ def test_bids_dataset_description_bids_version(
     assert bids_dataset_description_problem(dd_path) == problem
     bidsdd = find_bids_dataset_description(ds_path / "sub-01", tmp_path)
 
-    def file_types(**kwargs: bool) -> dict[str, type]:
+    def file_types(**kwargs: Any) -> dict[str, type]:
         return {
             df.filepath.relative_to(ds_path).as_posix(): type(df)
             for df in find_dandi_files(tmp_path, dandiset_path=tmp_path, **kwargs)
@@ -1502,3 +1502,9 @@ def test_nwb_directory(tmp_path: Path, path: str) -> None:
         dandi_file(tmp_path / "foo.nwb", tmp_path)
     with pytest.raises(NWBDirectoryError, match=match):
         list(find_dandi_files(tmp_path, dandiset_path=tmp_path, allow_all=True))
+    nwb_directories: list[Path] = []
+    dfs = find_dandi_files(
+        tmp_path, dandiset_path=tmp_path, nwb_directories=nwb_directories
+    )
+    assert [df.filepath for df in dfs] == []
+    assert nwb_directories == [tmp_path / "foo.nwb"]

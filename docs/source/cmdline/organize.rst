@@ -43,8 +43,8 @@ directories, they are not symlinked: the ``auto`` mode hard-links their files
 or copies them, and the ``symlink`` mode refuses them (the ``simulate`` mode
 symlinks them, as it does all files).  Organizing those which
 refer to external media files is not supported yet.  A directory named like an
-NWB file (:file:`*.nwb`) is an error, as it is for ``dandi upload`` and
-``dandi validate``.
+NWB file (:file:`*.nwb`) among the paths to organize is an error, as it is
+for ``dandi upload`` and ``dandi validate``.
 
 You can visit https://dandiarchive.org for a growing collection of
 (re)organized dandisets.

@@ -101,8 +101,9 @@ class NWBDirectoryError(UnknownAssetError):
     """A directory is named like an NWB file (:file:`*.nwb`)
 
     NWB files stored as Zarr must be named :file:`*.nwb.zarr` instead.
-    `dandi_file()`, `find_dandi_files()` (and thus ``dandi upload`` and
-    ``dandi validate``) and ``dandi organize`` raise it.
+    `dandi_file()` and `find_dandi_files()` raise it, and so do ``dandi
+    validate``, ``dandi organize`` and ``dandi upload`` for those among the
+    paths they are given.
     """
 
     def __init__(self, path: str | Path) -> None:
