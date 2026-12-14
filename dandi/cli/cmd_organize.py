@@ -117,6 +117,10 @@ def organize(
     distinct subject IDs, or distinct session (tissue sample, slice, cell) IDs
     of a subject, would get the same label or labels differing only in case.
 
+    Reusing a BIDS identifier label containing "+" requires matching
+    metadata for all local recordings that use it. Files absent from a
+    partial checkout cannot be checked.
+
     You can visit https://dandiarchive.org for a growing collection of
     (re)organized dandisets.
     """

@@ -48,6 +48,12 @@ reports labels that are not BIDS labels (as a hint), and ``sub-``/``ses-``
 labels that do not correspond to the ``subject_id``/``session_id`` in the file
 (as a warning).
 
+A label like ``sub-A+B`` could come from ``A+B``, ``A_B`` or ``A-B``.
+To reuse a BIDS label containing ``+`` for a subject, session, tissue sample, slice or cell, include matching metadata for every local recording that uses it.
+If any of that evidence is missing or conflicts, organization stops before writing files.
+The check uses local paths and the supplied metadata.
+It cannot detect recordings missing from a partial checkout.
+
 You can visit https://dandiarchive.org for a growing collection of
 (re)organized dandisets.
 

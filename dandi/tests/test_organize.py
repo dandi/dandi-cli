@@ -8,6 +8,7 @@ import shutil
 from typing import Any, NoReturn
 
 from click.testing import CliRunner
+import dandischema.utils
 from pynwb import NWBHDF5IO
 import pytest
 import ruamel.yaml
@@ -38,10 +39,7 @@ from ..pynwb_utils import _get_image_series, copy_nwb_file, get_object_id
 from ..utils import find_files, list_paths, on_windows, yaml_load
 from ..validate._types import ORIGIN_VALIDATION_DANDI_LAYOUT, Severity
 
-try:
-    from dandischema.utils import sanitize_label as dandischema_sanitize_label
-except ImportError:  # dandischema without sanitize_label
-    dandischema_sanitize_label = None
+dandischema_sanitize_label = getattr(dandischema.utils, "sanitize_label", None)
 
 
 def test_sanitize_value() -> None:
@@ -133,7 +131,7 @@ def test_label_collisions_per_subject() -> None:
 
 
 @pytest.mark.ai_generated
-def test_existing_labels_reused() -> None:
+def test_existing_labels_reused(tmp_path: Path) -> None:
     metadata = [
         # legacy labels of the same values are already in the Dandiset
         dict(path="1.nwb", subject_id="fly_226", session_id="day 1"),
@@ -144,10 +142,11 @@ def test_existing_labels_reused() -> None:
         # new subject
         dict(path="5.nwb", subject_id="fly_227", session_id="day 1"),
     ]
-    existing = {
-        "sub": {"fly-226", "5XFAD+-M1", "5XFAD--M1", "Fig6-0,83MHz"},
-        "ses": {"day-1"},
-    }
+    for subject in ("fly-226", "5XFAD+-M1", "5XFAD--M1", "Fig6-0,83MHz"):
+        folder = tmp_path / f"sub-{subject}"
+        folder.mkdir()
+        (folder / f"sub-{subject}_ses-day-1.nwb").touch()
+    existing = get_existing_labels(tmp_path)
     paths = [
         m["dandi_path"]
         for m in create_unique_filenames_from_metadata(
@@ -159,7 +158,7 @@ def test_existing_labels_reused() -> None:
         op.join("sub-5XFAD+-M1", "sub-5XFAD+-M1_ses-1.nwb"),
         op.join("sub-5XFAD--M1", "sub-5XFAD--M1_ses-1.nwb"),
         op.join("sub-Fig6-0,83MHz", "sub-Fig6-0,83MHz_ses-1.nwb"),
-        op.join("sub-fly+227", "sub-fly+227_ses-day-1.nwb"),
+        op.join("sub-fly+227", "sub-fly+227_ses-day+1.nwb"),
     ]
     # without them, BIDS labels are used
     metadata_ = create_unique_filenames_from_metadata(
@@ -178,11 +177,82 @@ def test_get_existing_labels(tmp_path: Path) -> None:
     (tmp_path / "sub-fly-226" / "notes.txt").touch()
     (tmp_path / "sub-empty").mkdir()
     (tmp_path / "derivatives").mkdir()
+    paths = {tmp_path / "sub-fly-226" / "sub-fly-226_ses-day-1_tis-a-b_ecephys.nwb"}
     assert get_existing_labels(tmp_path) == {
-        "sub": {"fly-226", "empty"},
-        "ses": {"day-1"},
-        "tis": {"a-b"},
+        ("sub", None): {"fly-226": paths, "empty": set()},
+        ("ses", "fly-226"): {"day-1": paths},
+        ("tis", "fly-226"): {"a-b": paths},
     }
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "existing, incoming",
+    [
+        ("S1", "s1"),
+        ("s1", "S1"),
+        ("A-B", "A+B"),
+        ("A+B", "A-B"),
+        ("A+B", "A+B"),
+        ("5XFAD+-M1", "5XFAD-_M1"),
+    ],
+)
+def test_incremental_subject_collision(
+    tmp_path: Path, existing: str, incoming: str
+) -> None:
+    folder = tmp_path / f"sub-{existing}"
+    folder.mkdir()
+    recording = folder / f"sub-{existing}_ses-1.nwb"
+    recording.touch()
+    with pytest.raises(OrganizeImpossibleError, match="subject_id"):
+        create_unique_filenames_from_metadata(
+            [dict(path="new.nwb", subject_id=incoming, session_id="2")],
+            existing_labels=get_existing_labels(tmp_path),
+        )
+    assert list(folder.iterdir()) == [recording]
+
+
+@pytest.mark.ai_generated
+def test_incremental_session_scope(tmp_path: Path) -> None:
+    folder = tmp_path / "sub-X"
+    folder.mkdir()
+    (folder / "sub-X_ses-Day1.nwb").touch()
+    labels = get_existing_labels(tmp_path)
+    for subject in ("X", "Y"):
+        metadata = [dict(path="new.nwb", subject_id=subject, session_id="day1")]
+        if subject == "X":
+            with pytest.raises(OrganizeImpossibleError, match="session_id"):
+                create_unique_filenames_from_metadata(metadata, existing_labels=labels)
+        else:
+            create_unique_filenames_from_metadata(metadata, existing_labels=labels)
+
+
+@pytest.mark.ai_generated
+def test_repeated_recordings_need_complete_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "sub-A+B"
+    folder.mkdir()
+    rows = []
+    for session in ("1", "2", "3"):
+        path = folder / f"sub-A+B_ses-{session}.nwb"
+        if session != "3":
+            path.touch()
+        rows.append(dict(path=str(path), subject_id="A_B", session_id=session))
+
+    def unexpected_open(*args: Any, **kwargs: Any) -> NoReturn:
+        pytest.fail("Label checks must not open recordings")
+
+    monkeypatch.setattr(Path, "open", unexpected_open)
+    monkeypatch.setattr("builtins.open", unexpected_open)
+    labels = get_existing_labels(tmp_path)
+    with pytest.raises(OrganizeImpossibleError, match="Cannot verify"):
+        create_unique_filenames_from_metadata(rows[1:], existing_labels=labels)
+    result = create_unique_filenames_from_metadata(rows, existing_labels=labels)
+    assert [Path(r["dandi_path"]).parent.name for r in result] == ["sub-A+B"] * 3
+    rows[0]["subject_id"] = "A-B"
+    with pytest.raises(OrganizeImpossibleError, match="subject_id"):
+        create_unique_filenames_from_metadata(rows, existing_labels=labels)
 
 
 def test_populate_dataset_yml(tmp_path: Path) -> None:

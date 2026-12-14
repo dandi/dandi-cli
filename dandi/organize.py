@@ -16,6 +16,7 @@ from collections import Counter, defaultdict
 from collections.abc import Sequence
 from copy import deepcopy
 from enum import StrEnum
+from functools import cache
 import os
 import os.path as op
 from pathlib import Path, PurePosixPath
@@ -160,10 +161,15 @@ def filter_invalid_metadata_rows(metadata_rows):
     return valid, invalid
 
 
+# Subject labels are global. Other entities belong to one subject.
+_LabelScope = tuple[str, str | None]
+_ExistingLabels = dict[_LabelScope, dict[str, set[Path]]]
+
+
 def create_unique_filenames_from_metadata(
     metadata: list[dict],
     required_fields: Sequence[str] | None = None,
-    existing_labels: dict[str, set[str]] | None = None,
+    existing_labels: _ExistingLabels | None = None,
 ) -> list[dict]:
     """Create unique filenames given metadata
 
@@ -551,7 +557,7 @@ def _legacy_sanitize_label(value: str) -> str:
     return re.sub(r"[_*\\/<>:|\"'?%@;,\s]", "-", value).replace(".", "-")
 
 
-def get_existing_labels(dandiset_path: AnyPath) -> dict[str, set[str]]:
+def get_existing_labels(dandiset_path: AnyPath) -> _ExistingLabels:
     """Collect the labels used in the names of organized files in a Dandiset
 
     Parameters
@@ -562,20 +568,23 @@ def get_existing_labels(dandiset_path: AnyPath) -> dict[str, set[str]]:
     Returns
     -------
     dict
-      Mapping from an entity (e.g. ``"sub"``) to the labels it has in the names
-      of the ``sub-*`` folders, and of the ``.nwb`` files in them
+      Local recording paths by entity, subject and label. The subject key is
+      ``None`` for subject labels themselves.
     """
-    labels: dict[str, set[str]] = defaultdict(set)
+    labels: _ExistingLabels = defaultdict(dict)
     root = Path(dandiset_path)
     if not root.is_dir():
         return labels
     for subdir in root.glob("sub-*"):
         if not subdir.is_dir():
             continue
-        labels["sub"].add(subdir.name[len("sub-") :])
+        subject = subdir.name[len("sub-") :]
+        recordings = labels["sub", None].setdefault(subject, set())
         for f in subdir.glob("*.nwb"):
+            recordings.add(f.absolute())
             for entity, label in _get_entities(f.name).items():
-                labels[entity].add(label)
+                key = (entity, None if entity == "sub" else subject)
+                labels[key].setdefault(label, set()).add(f.absolute())
     return labels
 
 
@@ -591,7 +600,7 @@ def _get_entities(filename: str) -> dict[str, str]:
     return entities
 
 
-def _assign_labels(metadata: list[dict], existing_labels: dict[str, set[str]]) -> None:
+def _assign_labels(metadata: list[dict], existing_labels: _ExistingLabels) -> None:
     """Replace the values of the `LABEL_FIELDS` in the records with BIDS labels
 
     A value gets the label made by `_sanitize_label`, unless an older version
@@ -608,23 +617,55 @@ def _assign_labels(metadata: list[dict], existing_labels: dict[str, set[str]]) -
       and which collide on case-insensitive file systems).  Subject labels must
       be unique within the Dandiset, other labels within a subject.
     """
-    # entity -> sanitize_label(existing label) -> existing labels
-    existing_by_key: dict[str, dict[str, set[str]]] = {}
-    for entity, labels in existing_labels.items():
-        existing_by_key[entity] = defaultdict(set)
-        for e in labels:
-            existing_by_key[entity][_sanitize_label(e)].add(e)
+    existing_by_key: dict[_LabelScope, dict[str, set[str]]] = {}
+    for key, recordings in existing_labels.items():
+        existing_by_key[key] = defaultdict(set)
+        for e in recordings:
+            existing_by_key[key][_sanitize_label(e)].add(e)
 
-    def choose(value: str, entity: str) -> str:
+    # A plus can represent punctuation or a literal plus. Only reuse that
+    # spelling if every local recording using it has matching input metadata.
+    by_path = (
+        {Path(r["path"]).absolute(): r.copy() for r in metadata}
+        if existing_labels
+        else {}
+    )
+
+    @cache
+    def choose(value: str, field: str, key: _LabelScope) -> str:
+        entity, subject = key
         label = _sanitize_label(value)
-        existing = existing_labels.get(entity, set())
+        existing = existing_labels.get(key, {})
         if label in existing:
+            if "+" in label and field in _COLLISION_CHECKED_FIELDS:
+                paths = existing[label]
+                if not paths or any(
+                    by_path.get(path, {}).get(field) != value for path in paths
+                ):
+                    raise OrganizeImpossibleError(
+                        f"Cannot verify {field} {value!r} for {entity}-{label}. "
+                        "Include metadata for all existing recordings using this "
+                        "label or choose a distinct identifier."
+                    )
             return label
-        if (legacy := _legacy_sanitize_label(value)) in existing:
+        legacy = _legacy_sanitize_label(value)
+        if legacy in existing:
             chosen = legacy
-        elif len(matching := existing_by_key.get(entity, {}).get(label, set())) == 1:
-            # e.g. produced by versions that did not replace "," or spaces
-            (chosen,) = matching
+        elif matching := existing_by_key.get(key, {}).get(label, set()):
+            # Earlier releases kept commas and spaces. Other punctuation
+            # can distinguish two identifiers with the same BIDS spelling.
+            aliases = [e for e in matching if _legacy_sanitize_label(e) == legacy]
+            if len(aliases) == 1:
+                (chosen,) = aliases
+            elif field in _COLLISION_CHECKED_FIELDS:
+                where = f" for subject {subject}" if subject else ""
+                raise OrganizeImpossibleError(
+                    f"Cannot match {field} {value!r}{where} to existing labels "
+                    f"{sorted(matching)!r}. Check the original identifiers "
+                    "before organizing these recordings."
+                )
+            else:
+                return label
         else:
             return label
         lgr.debug(
@@ -646,12 +687,13 @@ def _assign_labels(metadata: list[dict], existing_labels: dict[str, set[str]]) -
             value = r.get(field, None)
             if is_undefined(value):
                 continue
+            scope = None if field == "subject_id" else r.get("subject_id")
+            key = (entity, scope)
             if isinstance(value, (list, tuple)):
-                r[field] = [choose(str(v), entity) for v in value]
+                r[field] = [choose(str(v), field, key) for v in value]
             else:
-                r[field] = choose(str(value), entity)
+                r[field] = choose(str(value), field, key)
                 if field in _COLLISION_CHECKED_FIELDS:
-                    scope = None if field == "subject_id" else r.get("subject_id")
                     used[(field, scope)][r[field]].add(str(value))
 
     problems = []
@@ -666,6 +708,9 @@ def _assign_labels(metadata: list[dict], existing_labels: dict[str, set[str]]) -
         by_lower: dict[str, set[str]] = defaultdict(set)
         for label in by_label:
             by_lower[label.lower()].add(label)
+        for label in existing_labels.get((LABEL_FIELDS[field], subject), {}):
+            if label.lower() in by_lower:
+                by_lower[label.lower()].add(label)
         for labels in by_lower.values():
             if len(labels) > 1:
                 problems.append(
