@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os.path
 from pathlib import Path, PurePath, PurePosixPath
 from typing import TYPE_CHECKING, Literal
@@ -163,21 +163,29 @@ class Dandiset:
         on_nwb_directory: Literal["raise", "skip"] = "raise",
     ) -> AssetView:
         """
-        The assets in the Dandiset; see `find_dandi_files()` for
-        ``on_nwb_directory``
+        The assets in the Dandiset.  A directory named :file:`*.nwb` raises
+        `NWBDirectoryError`, or with ``on_nwb_directory="skip"`` is listed in
+        the result's ``nwb_directories`` instead.
         """
         data = {}
+        nwb_directories: list[PurePosixPath] = []
+
+        def skip(path: Path) -> None:
+            nwb_directories.append(
+                PurePosixPath(path.relative_to(self.path).as_posix())
+            )
+
         for df in find_dandi_files(
             self.path,
             dandiset_path=self.path,
             allow_all=allow_all,
-            on_nwb_directory=on_nwb_directory,
+            on_nwb_directory=skip if on_nwb_directory == "skip" else "raise",
         ):
             if isinstance(df, DandisetMetadataFile):
                 continue
             assert isinstance(df, LocalAsset)
             data[PurePosixPath(df.path)] = df
-        return AssetView(data)
+        return AssetView(data, nwb_directories)
 
     def metadata_file(self) -> DandisetMetadataFile:
         df = dandi_file(self._metadata_file_obj, dandiset_path=self.path)
@@ -194,6 +202,9 @@ class AssetView:
     """
 
     data: dict[PurePosixPath, LocalAsset]
+
+    #: The directories named :file:`*.nwb` skipped, as they are not assets
+    nwb_directories: list[PurePosixPath] = field(default_factory=list)
 
     def __iter__(self) -> Iterator[LocalAsset]:
         return iter(self.data.values())

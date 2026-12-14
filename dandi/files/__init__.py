@@ -12,7 +12,7 @@ files that can be uploaded as assets to DANDI Archive.
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 import errno
 import os.path
 from pathlib import Path
@@ -80,7 +80,7 @@ def find_dandi_files(
     dandiset_path: str | Path | None = None,
     allow_all: bool = False,
     include_metadata: bool = False,
-    on_nwb_directory: Literal["raise", "skip"] = "raise",
+    on_nwb_directory: Literal["raise", "skip"] | Callable[[Path], None] = "raise",
 ) -> Iterator[DandiFile]:
     """
     Yield all DANDI files at or under the paths in ``paths`` (which may be
@@ -124,7 +124,8 @@ def find_dandi_files(
     :param on_nwb_directory:
         What to do with a directory named :file:`*.nwb`, as an NWB file stored
         as Zarr must be named :file:`*.nwb.zarr`: ``"raise"`` an
-        `NWBDirectoryError`, or ``"skip"`` it and its contents.
+        `NWBDirectoryError`, or ``"skip"`` it and its contents, after passing
+        it to ``on_nwb_directory`` if that is a function.
     """
 
     # A pair of each file or directory being considered plus the most recent
@@ -166,6 +167,8 @@ def find_dandi_files(
                 except NWBDirectoryError:
                     if on_nwb_directory == "raise":
                         raise
+                    elif callable(on_nwb_directory):
+                        on_nwb_directory(p)
                 except UnknownAssetError:
                     # The directory does not have a recognized file extension
                     # (ie., it's not a Zarr or any other directory asset type
