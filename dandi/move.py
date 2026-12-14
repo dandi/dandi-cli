@@ -462,8 +462,8 @@ class LocalMover(LocalizedMover):
             root,
             dandiset_path=self.dandiset_path,
             allow_all=True,
-            # Not assets; get_path() raises NWBDirectoryError for those to move
-            nwb_directories=[],
+            # get_path() raises NWBDirectoryError for those being moved
+            on_nwb_directory="skip",
         ):
             if isinstance(df, DandisetMetadataFile):
                 continue

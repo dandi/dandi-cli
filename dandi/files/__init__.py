@@ -16,6 +16,7 @@ from collections.abc import Iterator
 import errno
 import os.path
 from pathlib import Path
+from typing import Literal
 
 from dandi import get_logger
 from dandi.consts import (
@@ -79,7 +80,7 @@ def find_dandi_files(
     dandiset_path: str | Path | None = None,
     allow_all: bool = False,
     include_metadata: bool = False,
-    nwb_directories: list[Path] | None = None,
+    on_nwb_directory: Literal["raise", "skip"] = "raise",
 ) -> Iterator[DandiFile]:
     """
     Yield all DANDI files at or under the paths in ``paths`` (which may be
@@ -105,9 +106,7 @@ def find_dandi_files(
 
     A directory named :file:`*.nwb.zarr` is an NWB file stored as Zarr (a
     `ZarrAsset` whose metadata is extracted from the NWB file, which is
-    validated as well), while one named :file:`*.nwb` raises
-    `NWBDirectoryError` (unless ``nwb_directories`` is given).  Symbolic
-    links to directories are ignored.
+    validated as well).  Symbolic links to directories are ignored.
 
     :param dandiset_path:
         The path to the root of the Dandiset in which the paths are located.
@@ -122,10 +121,10 @@ def find_dandi_files(
         If true, the Dandiset's :file:`dandiset.yaml` file is returned as a
         `DandisetMetadataFile` instance.  If false, it is not returned at all
         (unless ``allow_all`` is true).
-    :param nwb_directories:
-        If given, directories named :file:`*.nwb` are appended to it, and
-        skipped, instead of raising `NWBDirectoryError`, so that a caller
-        scanning a whole Dandiset can raise it only for those it acts on.
+    :param on_nwb_directory:
+        What to do with a directory named :file:`*.nwb`, as an NWB file stored
+        as Zarr must be named :file:`*.nwb.zarr`: ``"raise"`` an
+        `NWBDirectoryError`, or ``"skip"`` it and its contents.
     """
 
     # A pair of each file or directory being considered plus the most recent
@@ -165,9 +164,8 @@ def find_dandi_files(
                 try:
                     df = dandi_file(p, dandiset_path, bids_dataset_description=bidsdd)
                 except NWBDirectoryError:
-                    if nwb_directories is None:
+                    if on_nwb_directory == "raise":
                         raise
-                    nwb_directories.append(p)
                 except UnknownAssetError:
                     # The directory does not have a recognized file extension
                     # (ie., it's not a Zarr or any other directory asset type
