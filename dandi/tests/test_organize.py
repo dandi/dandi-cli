@@ -809,6 +809,10 @@ def test_validate_organized_path_metadata(
         ("sub-mouse001/sub-mouse001_ses-session+id1.nwb", []),
         ("sub-mouse001/sub-mouse001_ses-session-id1.nwb", ["DANDI.NON_BIDS_LABEL"]),
         ("sub-mouse002/sub-mouse002.nwb", ["DANDI.METADATA_MISMATCH_SUBJECT_ID"]),
+        (
+            "sub-mouse001/sub-mouse001_ses-other.nwb",
+            ["DANDI.METADATA_MISMATCH_SESSION_ID"],
+        ),
     ],
 )
 def test_nwb_asset_layout_validation(

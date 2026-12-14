@@ -716,7 +716,6 @@ class NWBAsset(LocalFileAsset):
                     )
 
         # Avoid circular imports by importing within function:
-        from ..metadata.nwb import get_metadata as get_nwb_metadata
         from ..organize import validate_organized_path, validate_organized_path_metadata
 
         # Path-layout validation always runs (doesn't need content)
@@ -730,8 +729,10 @@ class NWBAsset(LocalFileAsset):
                 e.severity is not None and e.severity >= Severity.ERROR
                 for e in layout_errors
             ):
+                from ..pynwb_utils import get_nwb_identifiers
+
                 try:
-                    nwb_metadata = get_nwb_metadata(self.filepath)
+                    nwb_metadata = get_nwb_identifiers(self.filepath)
                 except Exception as exc:
                     # problems reading the file are reported by other validators
                     lgr.debug("Could not read metadata of %s: %s", self.filepath, exc)
