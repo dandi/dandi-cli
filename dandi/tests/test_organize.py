@@ -825,36 +825,20 @@ def test_nwb_asset_layout_validation(
     ] == error_ids
 
 
-@mark_xfail_windows_python313_posixsubprocess
-def test_organize_required_field(simple2_nwb: Path, tmp_path: Path) -> None:
-    (tmp_path / dandiset_metadata_file).write_text("{}\n")
-    r = CliRunner().invoke(
-        organize,
-        [
-            "-f",
-            "copy",
-            "--dandiset-path",
-            str(tmp_path),
-            "--required-field=session_id",
-            str(simple2_nwb),
-        ],
-    )
-    assert r.exit_code == 0
-    assert list_paths(tmp_path) == [
-        tmp_path / dandiset_metadata_file,
-        tmp_path / "sub-mouse001" / "sub-mouse001_ses-session+id1.nwb",
-    ]
-
-
 @pytest.mark.ai_generated
 @mark_xfail_windows_python313_posixsubprocess
-def test_organize_reuses_existing_labels(simple2_nwb: Path, tmp_path: Path) -> None:
-    # A file of the same session, organized by an older dandi-cli which
-    # sanitized session_id "session_id1" into "session-id1"
+@pytest.mark.parametrize(
+    "existing, expected_session", [(False, "session+id1"), (True, "session-id1")]
+)
+def test_organize_required_field(
+    simple2_nwb: Path, tmp_path: Path, existing: bool, expected_session: str
+) -> None:
     (tmp_path / dandiset_metadata_file).write_text("{}\n")
-    legacy = tmp_path / "sub-mouse001" / "sub-mouse001_ses-session-id1_behavior.nwb"
-    legacy.parent.mkdir()
-    legacy.touch()
+    folder = tmp_path / "sub-mouse001"
+    legacy = folder / "sub-mouse001_ses-session-id1_behavior.nwb"
+    if existing:
+        folder.mkdir()
+        legacy.touch()
     r = CliRunner().invoke(
         organize,
         [
@@ -867,11 +851,13 @@ def test_organize_reuses_existing_labels(simple2_nwb: Path, tmp_path: Path) -> N
         ],
     )
     assert r.exit_code == 0
-    assert list_paths(tmp_path) == [
+    expected = [
         tmp_path / dandiset_metadata_file,
-        tmp_path / "sub-mouse001" / "sub-mouse001_ses-session-id1.nwb",
-        legacy,
+        folder / f"sub-mouse001_ses-{expected_session}.nwb",
     ]
+    if existing:
+        expected.append(legacy)
+    assert list_paths(tmp_path) == expected
 
 
 @pytest.mark.ai_generated
