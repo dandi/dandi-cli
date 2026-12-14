@@ -7,8 +7,9 @@ from typing import Any
 import pytest
 
 from .fixtures import SampleDandiset
+from ..consts import dandiset_metadata_file
 from ..dandiapi import RemoteAsset
-from ..exceptions import NotFoundError
+from ..exceptions import NotFoundError, NWBDirectoryError
 from ..move import AssetMismatchError, MoveExisting, MoveWorkOn, move
 
 
@@ -764,6 +765,25 @@ def test_move_local_delete_empty_dirs(
     assert not (moving_dandiset.dspath / "subdir1").exists()
     assert (moving_dandiset.dspath / "subdir2").exists()
     assert (moving_dandiset.dspath / "subdir4").exists()
+
+
+@pytest.mark.ai_generated
+def test_move_local_nwb_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A directory named like an NWB file is an error only among the paths to
+    move"""
+    (tmp_path / dandiset_metadata_file).write_text("identifier: '000027'\n")
+    (tmp_path / "foo.nwb").mkdir()
+    (tmp_path / "foo.nwb" / "zarr.json").write_text("{}")
+    (tmp_path / "sub-1").mkdir()
+    (tmp_path / "sub-1" / "a.txt").write_text("a")
+    monkeypatch.chdir(tmp_path)
+    move("sub-1/a.txt", dest="sub-1/b.txt", work_on=MoveWorkOn.LOCAL, devel_debug=True)
+    assert (tmp_path / "sub-1" / "b.txt").exists()
+    with pytest.raises(NWBDirectoryError, match=r"foo\.nwb"):
+        move("foo.nwb", dest="sub-1/", work_on=MoveWorkOn.LOCAL, devel_debug=True)
+    assert (tmp_path / "foo.nwb" / "zarr.json").exists()
 
 
 def test_move_both_src_path_not_in_local(

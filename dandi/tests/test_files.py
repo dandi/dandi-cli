@@ -1413,9 +1413,5 @@ def test_nwb_directory(tmp_path: Path, path: str) -> None:
         dandi_file(tmp_path / "foo.nwb", tmp_path)
     with pytest.raises(NWBDirectoryError, match=match):
         list(find_dandi_files(tmp_path, dandiset_path=tmp_path, allow_all=True))
-    nwb_directories: list[Path] = []
-    dfs = find_dandi_files(
-        tmp_path, dandiset_path=tmp_path, nwb_directories=nwb_directories
-    )
+    dfs = find_dandi_files(tmp_path, dandiset_path=tmp_path, on_nwb_directory="skip")
     assert [df.filepath for df in dfs] == []
-    assert nwb_directories == [tmp_path / "foo.nwb"]

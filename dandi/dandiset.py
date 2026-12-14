@@ -5,7 +5,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 import os.path
 from pathlib import Path, PurePath, PurePosixPath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from dandischema.models import get_schema_version
 
@@ -158,18 +158,20 @@ class Dandiset:
         return id_
 
     def assets(
-        self, allow_all: bool = False, nwb_directories: list[Path] | None = None
+        self,
+        allow_all: bool = False,
+        on_nwb_directory: Literal["raise", "skip"] = "raise",
     ) -> AssetView:
         """
         The assets in the Dandiset; see `find_dandi_files()` for
-        ``nwb_directories``
+        ``on_nwb_directory``
         """
         data = {}
         for df in find_dandi_files(
             self.path,
             dandiset_path=self.path,
             allow_all=allow_all,
-            nwb_directories=nwb_directories,
+            on_nwb_directory=on_nwb_directory,
         ):
             if isinstance(df, DandisetMetadataFile):
                 continue
