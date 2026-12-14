@@ -39,6 +39,10 @@ services:
       DJANGO_DANDI_INSTANCE_NAME: ${DANDI_TESTS_INSTANCE_NAME:-DANDI}
       DJANGO_DANDI_INSTANCE_IDENTIFIER: ${DANDI_TESTS_INSTANCE_IDENTIFIER:-RRID:ABC_123456}
       DJANGO_DANDI_DOI_API_PREFIX: ${DANDI_TESTS_DOI_PREFIX:-10.80507}
+      # Shorten deferred Zarr ingestion (https://github.com/dandi/dandi-archive/pull/3018)
+      # from the default hour, so that tests do not wait for it
+      DJANGO_DANDI_ZARR_UPLOAD_URL_EXPIRATION: "30"
+      DJANGO_DANDI_DEFERRED_INGESTION_RETRY_INTERVAL: "5"
     ports:
       - "127.0.0.1:8000:8000"
 

@@ -17,6 +17,8 @@ from typing import IO, TypeVar, cast
 
 from dandischema.models import DigestType
 
+from .consts import HDF5_FILE_EXTENSIONS
+
 
 @dataclass
 class Digest:
@@ -59,6 +61,53 @@ DUMMY_DANDI_ZARR_CHECKSUM = Digest(
     algorithm=DigestType.dandi_zarr_checksum,
     value=32 * "d" + "-1--1",
 )
+
+
+def _split_path(path: str) -> tuple[str, ...]:
+    """Split a path into its path components"""
+    if path.startswith("/"):
+        raise ValueError(f"Absolute paths not allowed: {path!r}")
+    return tuple(q for q in path.split("/") if q)
+
+
+def _match_parts(parts: tuple[str, ...], pattern: str) -> bool:
+    """Tests whether ``parts`` matches the glob pattern ``pattern``"""
+    patparts = _split_path(pattern)
+    if not patparts:
+        raise ValueError("Empty pattern")
+    if len(patparts) > len(parts):
+        return False
+    for part, pat in zip(reversed(parts), reversed(patparts)):
+        if not fnmatchcase(part, pat):
+            return False
+    return True
+
+
+def _path_suffix(name: str) -> str:
+    """The final file extension of ``name``, if any"""
+    i = name.rfind(".")
+    if 0 < i < len(name) - 1:
+        return name[i:]
+    else:
+        return ""
+
+
+def _path_suffixes(name: str) -> list[str]:
+    """A list of ``name``'s file extensions"""
+    if name.endswith("."):
+        return []
+    name = name.lstrip(".")
+    return ["." + suffix for suffix in name.split(".")[1:]]
+
+
+def _path_stem(name: str) -> str:
+    """``name`` without its final file extension, if any"""
+    i = name.rfind(".")
+    if 0 < i < len(name) - 1:
+        return name[:i]
+    else:
+        return name
+
 
 P = TypeVar("P", bound="BasePath")
 
@@ -103,7 +152,7 @@ class BasePath(ABC):
 
     def __truediv__(self: P, path: str) -> P:
         p = self
-        for q in self._split_path(path):
+        for q in _split_path(path):
             p = p._get_subpath(q)
         return p
 
@@ -116,13 +165,6 @@ class BasePath(ABC):
         for q in paths:
             p /= q
         return p
-
-    @staticmethod
-    def _split_path(path: str) -> tuple[str, ...]:
-        """Split a path into its path components"""
-        if path.startswith("/"):
-            raise ValueError(f"Absolute paths not allowed: {path!r}")
-        return tuple(q for q in path.split("/") if q)
 
     def is_root(self) -> bool:
         """
@@ -168,28 +210,17 @@ class BasePath(ABC):
     @property
     def suffix(self) -> str:
         """The final file extension of the basename, if any"""
-        i = self.name.rfind(".")
-        if 0 < i < len(self.name) - 1:
-            return self.name[i:]
-        else:
-            return ""
+        return _path_suffix(self.name)
 
     @property
     def suffixes(self) -> list[str]:
         """A list of the basename's file extensions"""
-        if self.name.endswith("."):
-            return []
-        name = self.name.lstrip(".")
-        return ["." + suffix for suffix in name.split(".")[1:]]
+        return _path_suffixes(self.name)
 
     @property
     def stem(self) -> str:
         """The basename without its final file extension, if any"""
-        i = self.name.rfind(".")
-        if 0 < i < len(self.name) - 1:
-            return self.name[:i]
-        else:
-            return self.name
+        return _path_stem(self.name)
 
     def with_stem(self: P, stem: str) -> P:
         """Returns a new path with the stem changed"""
@@ -209,15 +240,7 @@ class BasePath(ABC):
 
     def match(self, pattern: str) -> bool:
         """Tests whether the path matches the given glob pattern"""
-        patparts = self._split_path(pattern)
-        if not patparts:
-            raise ValueError("Empty pattern")
-        if len(patparts) > len(self.parts):
-            return False
-        for part, pat in zip(reversed(self.parts), reversed(patparts)):
-            if not fnmatchcase(part, pat):
-                return False
-        return True
+        return _match_parts(self.parts, pattern)
 
     @abstractmethod
     def exists(self) -> bool:
@@ -320,13 +343,22 @@ class LocalReadableFile(Readable):
 class RemoteReadableAsset(Readable):
     """
     A concrete implementation of `Readable` for DANDI blob assets on a remote
-    server.  The fsspec_ library must be installed with the ``http`` extra
-    (e.g., ``pip install "fsspec[http]"``) in order for `.open()` to be usable.
+    server.
+
+    `.open()` reads HDF5-based files (such as NWB; see
+    `~dandi.consts.HDF5_FILE_EXTENSIONS`) with remfile_, and other files with
+    fsspec_.  These are optional dependencies, installed with the ``extras``
+    extra (``pip install "dandi[extras]"``).
 
     Instances of this class are obtained by calling
     `BaseRemoteBlobAsset.as_readable()`.
 
+    .. versionchanged:: 0.83.0
+
+        HDF5-based files are read with remfile instead of fsspec.
+
     .. _fsspec: http://github.com/fsspec/filesystem_spec
+    .. _remfile: https://github.com/magland/remfile
     """
 
     #: The URL that data is read from
@@ -342,6 +374,19 @@ class RemoteReadableAsset(Readable):
     name: str
 
     def open(self) -> IO[bytes]:
+        if self.name.lower().endswith(HDF5_FILE_EXTENSIONS):
+            # remfile reads in this thread (with `max_threads=1`); fsspec's
+            # reads in another thread can deadlock h5py:
+            # https://github.com/dandi/dandi-cli/issues/1450
+            import remfile
+
+            return cast(
+                IO[bytes], remfile.File(self.url, size=self.size, max_threads=1)
+            )
+        else:
+            return self._open_fsspec()
+
+    def _open_fsspec(self) -> IO[bytes]:
         # Optional dependency:
         from aiohttp import ClientTimeout
         import fsspec

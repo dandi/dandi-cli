@@ -5,12 +5,15 @@ import json
 from operator import attrgetter
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from typing import Any
 from unittest.mock import ANY
+import warnings
 
-from dandischema.models import get_schema_version
+from dandischema.models import BareAsset, get_schema_version
+import h5py
 import numpy as np
 from packaging.version import Version
 import pytest
@@ -19,6 +22,7 @@ import zarr
 from .fixtures import SampleDandiset
 from .test_helpers import TWO_ARRAY_ZARR_LAYOUT, zarr_format_of
 from .. import get_logger
+from ..bids_validator_deno import _bids_version, bids_validate
 from ..consts import ZARR_MIME_TYPE, dandiset_metadata_file
 from ..dandiapi import AssetType, RemoteZarrAsset
 from ..exceptions import UnknownAssetError
@@ -28,15 +32,29 @@ from ..files import (
     GenericAsset,
     GenericBIDSAsset,
     ImageAsset,
+    LocalAsset,
     NWBAsset,
     NWBBIDSAsset,
     VideoAsset,
     ZarrAsset,
     ZarrBIDSAsset,
     dandi_file,
+    find_bids_dataset_description,
     find_dandi_files,
 )
-from ..validate._types import Validator
+from ..files.bases import _SCHEMA_BAREASSET_HAS_DATASTANDARD
+from ..files.bids import bids_dataset_description_problem
+from ..misctypes import DUMMY_DANDI_ETAG
+from ..pynwb_utils import get_nwb_version
+from ..validate._types import (
+    Origin,
+    OriginType,
+    Scope,
+    Severity,
+    Standard,
+    ValidationResult,
+    Validator,
+)
 
 lgr = get_logger()
 
@@ -49,6 +67,31 @@ def mkpaths(root: Path, *paths: str) -> None:
             pp.mkdir()
         else:
             pp.touch()
+
+
+def mkzarrnode(path: Path, node_type: str = "group", zarr_format: int = 3) -> None:
+    """Write just the metadata of a Zarr group or array, as far as dandi reads
+    it without zarr"""
+    path.mkdir(parents=True, exist_ok=True)
+    if zarr_format == 3:
+        metadata = {"zarr_format": 3, "node_type": node_type, "attributes": {}}
+        (path / "zarr.json").write_text(json.dumps(metadata))
+    else:
+        name = ".zgroup" if node_type == "group" else ".zarray"
+        (path / name).write_text(json.dumps({"zarr_format": 2}))
+
+
+def validation_ids(path: Path, default_warnings: bool) -> list[str]:
+    """
+    The IDs of the validation results for the file at ``path``, validated with
+    the warnings filter as configured (warnings errors, as under our
+    ``tox.ini``) or, if ``default_warnings``, with no warning made an error,
+    as where users run dandi or its tests are run without our ``tox.ini``
+    """
+    with warnings.catch_warnings():
+        if default_warnings:
+            warnings.simplefilter("default")
+        return [r.id for r in dandi_file(path).get_validation_errors()]
 
 
 @pytest.mark.ai_generated
@@ -71,7 +114,9 @@ def test_find_dandi_files_missing_path(
 
 
 @pytest.mark.ai_generated
-@pytest.mark.skipif(os.name == "nt", reason="Creating symlinks requires Windows privileges")
+@pytest.mark.skipif(
+    os.name == "nt", reason="Creating symlinks requires Windows privileges"
+)
 def test_find_dandi_files_broken_symlink(tmp_path: Path) -> None:
     link = tmp_path / "unfetched.nwb"
     link.symlink_to(tmp_path / "absent.nwb")
@@ -107,37 +152,40 @@ def test_find_dandi_files(tmp_path: Path) -> None:
         ".ignored.dir/ignored.nwb",
     )
 
+    video = VideoAsset(
+        filepath=tmp_path / "glarch.mp4", path="glarch.mp4", dandiset_path=tmp_path
+    )
+    image = ImageAsset(
+        filepath=tmp_path / "quux.png", path="quux.png", dandiset_path=tmp_path
+    )
+    zarr1 = ZarrAsset(
+        filepath=tmp_path / "sample01.zarr",
+        path="sample01.zarr",
+        dandiset_path=tmp_path,
+    )
+    nwb2 = NWBAsset(
+        filepath=tmp_path / "sample02.nwb",
+        path="sample02.nwb",
+        dandiset_path=tmp_path,
+    )
+    nwb3 = NWBAsset(
+        filepath=tmp_path / "subdir" / "sample03.nwb",
+        path="subdir/sample03.nwb",
+        dandiset_path=tmp_path,
+    )
+    zarr4 = ZarrAsset(
+        filepath=tmp_path / "subdir" / "sample04.zarr",
+        path="subdir/sample04.zarr",
+        dandiset_path=tmp_path,
+    )
+    metadata_file = DandisetMetadataFile(
+        filepath=tmp_path / dandiset_metadata_file, dandiset_path=tmp_path
+    )
+
     files = sorted(
         find_dandi_files(tmp_path, dandiset_path=tmp_path), key=attrgetter("filepath")
     )
-    assert files == [
-        VideoAsset(
-            filepath=tmp_path / "glarch.mp4", path="glarch.mp4", dandiset_path=tmp_path
-        ),
-        ImageAsset(
-            filepath=tmp_path / "quux.png", path="quux.png", dandiset_path=tmp_path
-        ),
-        ZarrAsset(
-            filepath=tmp_path / "sample01.zarr",
-            path="sample01.zarr",
-            dandiset_path=tmp_path,
-        ),
-        NWBAsset(
-            filepath=tmp_path / "sample02.nwb",
-            path="sample02.nwb",
-            dandiset_path=tmp_path,
-        ),
-        NWBAsset(
-            filepath=tmp_path / "subdir" / "sample03.nwb",
-            path="subdir/sample03.nwb",
-            dandiset_path=tmp_path,
-        ),
-        ZarrAsset(
-            filepath=tmp_path / "subdir" / "sample04.zarr",
-            path="subdir/sample04.zarr",
-            dandiset_path=tmp_path,
-        ),
-    ]
+    assert files == [video, image, zarr1, nwb2, nwb3, zarr4]
 
     files = sorted(
         find_dandi_files(tmp_path, dandiset_path=tmp_path, allow_all=True),
@@ -147,26 +195,12 @@ def test_find_dandi_files(tmp_path: Path) -> None:
         GenericAsset(
             filepath=tmp_path / "bar.txt", path="bar.txt", dandiset_path=tmp_path
         ),
-        DandisetMetadataFile(
-            filepath=tmp_path / dandiset_metadata_file, dandiset_path=tmp_path
-        ),
+        metadata_file,
         GenericAsset(filepath=tmp_path / "foo", path="foo", dandiset_path=tmp_path),
-        VideoAsset(
-            filepath=tmp_path / "glarch.mp4", path="glarch.mp4", dandiset_path=tmp_path
-        ),
-        ImageAsset(
-            filepath=tmp_path / "quux.png", path="quux.png", dandiset_path=tmp_path
-        ),
-        ZarrAsset(
-            filepath=tmp_path / "sample01.zarr",
-            path="sample01.zarr",
-            dandiset_path=tmp_path,
-        ),
-        NWBAsset(
-            filepath=tmp_path / "sample02.nwb",
-            path="sample02.nwb",
-            dandiset_path=tmp_path,
-        ),
+        video,
+        image,
+        zarr1,
+        nwb2,
         GenericAsset(
             filepath=tmp_path / "subdir" / "cleesh.txt",
             path="subdir/cleesh.txt",
@@ -177,55 +211,18 @@ def test_find_dandi_files(tmp_path: Path) -> None:
             path="subdir/gnusto",
             dandiset_path=tmp_path,
         ),
-        NWBAsset(
-            filepath=tmp_path / "subdir" / "sample03.nwb",
-            path="subdir/sample03.nwb",
-            dandiset_path=tmp_path,
-        ),
-        ZarrAsset(
-            filepath=tmp_path / "subdir" / "sample04.zarr",
-            path="subdir/sample04.zarr",
-            dandiset_path=tmp_path,
-        ),
+        nwb3,
+        zarr4,
     ]
 
     files = sorted(
         find_dandi_files(tmp_path, dandiset_path=tmp_path, include_metadata=True),
         key=attrgetter("filepath"),
     )
-    assert files == [
-        DandisetMetadataFile(
-            filepath=tmp_path / dandiset_metadata_file, dandiset_path=tmp_path
-        ),
-        VideoAsset(
-            filepath=tmp_path / "glarch.mp4", path="glarch.mp4", dandiset_path=tmp_path
-        ),
-        ImageAsset(
-            filepath=tmp_path / "quux.png", path="quux.png", dandiset_path=tmp_path
-        ),
-        ZarrAsset(
-            filepath=tmp_path / "sample01.zarr",
-            path="sample01.zarr",
-            dandiset_path=tmp_path,
-        ),
-        NWBAsset(
-            filepath=tmp_path / "sample02.nwb",
-            path="sample02.nwb",
-            dandiset_path=tmp_path,
-        ),
-        NWBAsset(
-            filepath=tmp_path / "subdir" / "sample03.nwb",
-            path="subdir/sample03.nwb",
-            dandiset_path=tmp_path,
-        ),
-        ZarrAsset(
-            filepath=tmp_path / "subdir" / "sample04.zarr",
-            path="subdir/sample04.zarr",
-            dandiset_path=tmp_path,
-        ),
-    ]
+    assert files == [metadata_file, video, image, zarr1, nwb2, nwb3, zarr4]
 
 
+@pytest.mark.ai_generated
 def test_find_dandi_files_with_bids(tmp_path: Path) -> None:
     mkpaths(
         tmp_path,
@@ -242,6 +239,65 @@ def test_find_dandi_files_with_bids(tmp_path: Path) -> None:
         "bids2/subbids/dataset_description.json",
         "bids2/subbids/data.json",
     )
+    for ds in ("bids1", "bids2"):
+        (tmp_path / ds / "dataset_description.json").write_text(
+            '{"Name": "test", "BIDSVersion": "1.9.0"}'
+        )
+
+    bidsignore = GenericBIDSAsset(
+        filepath=tmp_path / "bids1" / ".bidsignore",
+        path="bids1/.bidsignore",
+        dandiset_path=tmp_path,
+        bids_dataset_description_ref=ANY,  # type: ignore[arg-type]
+    )
+    bids1_dd = BIDSDatasetDescriptionAsset(
+        filepath=tmp_path / "bids1" / "dataset_description.json",
+        path="bids1/dataset_description.json",
+        dandiset_path=tmp_path,
+        dataset_files=ANY,  # type: ignore[arg-type]
+    )
+    bids1_file = GenericBIDSAsset(
+        filepath=tmp_path / "bids1" / "file.txt",
+        path="bids1/file.txt",
+        dandiset_path=tmp_path,
+        bids_dataset_description_ref=ANY,  # type: ignore[arg-type]
+    )
+    bids1_zarr = ZarrBIDSAsset(
+        filepath=tmp_path / "bids1" / "subdir" / "glarch.zarr",
+        path="bids1/subdir/glarch.zarr",
+        dandiset_path=tmp_path,
+        bids_dataset_description_ref=ANY,  # type: ignore[arg-type]
+    )
+    bids1_nwb = NWBBIDSAsset(
+        filepath=tmp_path / "bids1" / "subdir" / "quux.nwb",
+        path="bids1/subdir/quux.nwb",
+        dandiset_path=tmp_path,
+        bids_dataset_description_ref=ANY,  # type: ignore[arg-type]
+    )
+    bids2_dd = BIDSDatasetDescriptionAsset(
+        filepath=tmp_path / "bids2" / "dataset_description.json",
+        path="bids2/dataset_description.json",
+        dandiset_path=tmp_path,
+        dataset_files=ANY,  # type: ignore[arg-type]
+    )
+    bids2_movie = GenericBIDSAsset(
+        filepath=tmp_path / "bids2" / "movie.mp4",
+        path="bids2/movie.mp4",
+        dandiset_path=tmp_path,
+        bids_dataset_description_ref=ANY,  # type: ignore[arg-type]
+    )
+    bids2_data = GenericBIDSAsset(
+        filepath=tmp_path / "bids2" / "subbids" / "data.json",
+        path="bids2/subbids/data.json",
+        dandiset_path=tmp_path,
+        bids_dataset_description_ref=ANY,  # type: ignore[arg-type]
+    )
+    bids2_subdd = GenericBIDSAsset(
+        filepath=tmp_path / "bids2" / "subbids" / "dataset_description.json",
+        path="bids2/subbids/dataset_description.json",
+        dandiset_path=tmp_path,
+        bids_dataset_description_ref=ANY,  # type: ignore[arg-type]
+    )
 
     files = sorted(
         find_dandi_files(tmp_path, dandiset_path=tmp_path, allow_all=False),
@@ -250,89 +306,24 @@ def test_find_dandi_files_with_bids(tmp_path: Path) -> None:
 
     assert files == [
         NWBAsset(filepath=tmp_path / "bar.nwb", path="bar.nwb", dandiset_path=tmp_path),
-        GenericBIDSAsset(
-            filepath=tmp_path / "bids1" / ".bidsignore",
-            path="bids1/.bidsignore",
-            dandiset_path=tmp_path,
-            bids_dataset_description_ref=ANY,  # type: ignore[arg-type]
-        ),
-        BIDSDatasetDescriptionAsset(
-            filepath=tmp_path / "bids1" / "dataset_description.json",
-            path="bids1/dataset_description.json",
-            dandiset_path=tmp_path,
-            dataset_files=ANY,  # type: ignore[arg-type]
-        ),
-        GenericBIDSAsset(
-            filepath=tmp_path / "bids1" / "file.txt",
-            path="bids1/file.txt",
-            dandiset_path=tmp_path,
-            bids_dataset_description_ref=ANY,  # type: ignore[arg-type]
-        ),
-        ZarrBIDSAsset(
-            filepath=tmp_path / "bids1" / "subdir" / "glarch.zarr",
-            path="bids1/subdir/glarch.zarr",
-            dandiset_path=tmp_path,
-            bids_dataset_description_ref=ANY,  # type: ignore[arg-type]
-        ),
-        NWBBIDSAsset(
-            filepath=tmp_path / "bids1" / "subdir" / "quux.nwb",
-            path="bids1/subdir/quux.nwb",
-            dandiset_path=tmp_path,
-            bids_dataset_description_ref=ANY,  # type: ignore[arg-type]
-        ),
-        BIDSDatasetDescriptionAsset(
-            filepath=tmp_path / "bids2" / "dataset_description.json",
-            path="bids2/dataset_description.json",
-            dandiset_path=tmp_path,
-            dataset_files=ANY,  # type: ignore[arg-type]
-        ),
-        GenericBIDSAsset(
-            filepath=tmp_path / "bids2" / "movie.mp4",
-            path="bids2/movie.mp4",
-            dandiset_path=tmp_path,
-            bids_dataset_description_ref=ANY,  # type: ignore[arg-type]
-        ),
-        GenericBIDSAsset(
-            filepath=tmp_path / "bids2" / "subbids" / "data.json",
-            path="bids2/subbids/data.json",
-            dandiset_path=tmp_path,
-            bids_dataset_description_ref=ANY,  # type: ignore[arg-type]
-        ),
-        GenericBIDSAsset(
-            filepath=tmp_path / "bids2" / "subbids" / "dataset_description.json",
-            path="bids2/subbids/dataset_description.json",
-            dandiset_path=tmp_path,
-            bids_dataset_description_ref=ANY,  # type: ignore[arg-type]
-        ),
+        bidsignore,
+        bids1_dd,
+        bids1_file,
+        bids1_zarr,
+        bids1_nwb,
+        bids2_dd,
+        bids2_movie,
+        bids2_data,
+        bids2_subdd,
     ]
 
     bidsdd = files[2]
     assert isinstance(bidsdd, BIDSDatasetDescriptionAsset)
     assert sorted(bidsdd.dataset_files, key=attrgetter("filepath")) == [
-        GenericBIDSAsset(
-            filepath=tmp_path / "bids1" / ".bidsignore",
-            path="bids1/.bidsignore",
-            dandiset_path=tmp_path,
-            bids_dataset_description_ref=ANY,  # type: ignore[arg-type]
-        ),
-        GenericBIDSAsset(
-            filepath=tmp_path / "bids1" / "file.txt",
-            path="bids1/file.txt",
-            dandiset_path=tmp_path,
-            bids_dataset_description_ref=ANY,  # type: ignore[arg-type]
-        ),
-        ZarrBIDSAsset(
-            filepath=tmp_path / "bids1" / "subdir" / "glarch.zarr",
-            path="bids1/subdir/glarch.zarr",
-            dandiset_path=tmp_path,
-            bids_dataset_description_ref=ANY,  # type: ignore[arg-type]
-        ),
-        NWBBIDSAsset(
-            filepath=tmp_path / "bids1" / "subdir" / "quux.nwb",
-            path="bids1/subdir/quux.nwb",
-            dandiset_path=tmp_path,
-            bids_dataset_description_ref=ANY,  # type: ignore[arg-type]
-        ),
+        bidsignore,
+        bids1_file,
+        bids1_zarr,
+        bids1_nwb,
     ]
     for asset in bidsdd.dataset_files:
         assert asset.bids_dataset_description is bidsdd
@@ -340,24 +331,9 @@ def test_find_dandi_files_with_bids(tmp_path: Path) -> None:
     bidsdd = files[6]
     assert isinstance(bidsdd, BIDSDatasetDescriptionAsset)
     assert sorted(bidsdd.dataset_files, key=attrgetter("filepath")) == [
-        GenericBIDSAsset(
-            filepath=tmp_path / "bids2" / "movie.mp4",
-            path="bids2/movie.mp4",
-            dandiset_path=tmp_path,
-            bids_dataset_description_ref=ANY,  # type: ignore[arg-type]
-        ),
-        GenericBIDSAsset(
-            filepath=tmp_path / "bids2" / "subbids" / "data.json",
-            path="bids2/subbids/data.json",
-            dandiset_path=tmp_path,
-            bids_dataset_description_ref=ANY,  # type: ignore[arg-type]
-        ),
-        GenericBIDSAsset(
-            filepath=tmp_path / "bids2" / "subbids" / "dataset_description.json",
-            path="bids2/subbids/dataset_description.json",
-            dandiset_path=tmp_path,
-            bids_dataset_description_ref=ANY,  # type: ignore[arg-type]
-        ),
+        bids2_movie,
+        bids2_data,
+        bids2_subdd,
     ]
     for asset in bidsdd.dataset_files:
         assert asset.bids_dataset_description is bidsdd
@@ -682,6 +658,59 @@ def test_validate_zarr_deep_via_excluded_dotfiles(tmp_path: Path) -> None:
     assert zf.get_validation_errors() == []
 
 
+@pytest.mark.ai_generated
+def test_asset_kind_predicates(tmp_path: Path) -> None:
+    """`is_nwb`, `is_bids` and `is_ome` tell what an asset is, whatever
+    its class"""
+    mkpaths(tmp_path, "sub-1/sub-1.nwb", "sub-1/sub-1.mp4")
+    for name in ("sub-1/sub-1.nwb.zarr", "sub-1/sub-1.ome.zarr", "sub-1/sub-1.zarr"):
+        mkzarrnode(tmp_path / name)
+    bids = tmp_path / "bids"
+    mkpaths(bids, "sub-1/ecephys/sub-1_ecephys.nwb")
+    (bids / "dataset_description.json").write_text(
+        json.dumps({"Name": "Example", "BIDSVersion": "1.9.0"})
+    )
+    mkzarrnode(bids / "sub-1" / "micr" / "sub-1_sample-A_SPIM.ome.zarr")
+    found = find_dandi_files(tmp_path, dandiset_path=tmp_path)
+    assert {
+        df.path: (df.is_nwb, df.is_bids, df.is_ome)
+        for df in found
+        if isinstance(df, LocalAsset)
+    } == {
+        "sub-1/sub-1.nwb": (True, False, False),
+        "sub-1/sub-1.mp4": (False, False, False),
+        "sub-1/sub-1.nwb.zarr": (True, False, False),
+        "sub-1/sub-1.ome.zarr": (False, False, True),
+        "sub-1/sub-1.zarr": (False, False, False),
+        "bids/dataset_description.json": (False, True, False),
+        "bids/sub-1/ecephys/sub-1_ecephys.nwb": (True, True, False),
+        "bids/sub-1/micr/sub-1_sample-A_SPIM.ome.zarr": (False, True, True),
+    }
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("zarr_format", [2, 3])
+def test_validate_deep_zarr_chunk_keys(tmp_path: Path, zarr_format: int) -> None:
+    """The chunk keys of an array do not count towards the depth of a Zarr
+    (https://github.com/dandi/dandi-cli/issues/1919)"""
+    zarr_path = tmp_path / "foo.zarr"
+    groups = "processing/pose_estimation/RightCamera/PoseEstimationSeriesTubeTop"
+    parts = groups.split("/")
+    for i in range(len(parts) + 1):
+        mkzarrnode(zarr_path.joinpath(*parts[:i]), zarr_format=zarr_format)
+    array = zarr_path / groups / "data"
+    mkzarrnode(array, node_type="array", zarr_format=zarr_format)
+    # As with the default chunk key encoding of Zarr v3, or with "/" as
+    # dimension separator in Zarr v2
+    mkpaths(array, "c/1/0" if zarr_format == 3 else "1/0/0/0")
+    zf = ZarrAsset(filepath=zarr_path, path="foo.zarr", dandiset_path=None)
+    assert not zf._is_too_deep()
+    # But groups count: a file 8 directories deep is too deep
+    for subgroup in ("a", "a/b", "a/b/c"):
+        mkzarrnode(zarr_path / groups / subgroup, zarr_format=zarr_format)
+    assert zf._is_too_deep()
+
+
 VALID_STORES_PATH = "data/zarr3_stores/valid_stores"
 
 
@@ -729,7 +758,10 @@ INVALID_STORES_PATH = "data/zarr3_stores/invalid_stores"
         ),
         # A store with a corrupt zarr.json for an array (missing fields other than
         # `node_type`)
-        ("array_v3_corrupt_zarr_json.zarr", {"zarr.tensorstore_cannot_open"}),
+        (
+            "array_v3_corrupt_zarr_json.zarr",
+            {"zarr.invalid_zarr_json", "zarr.cannot_open"},
+        ),
     ],
 )
 def test_validate_invalid_zarr3(path: str, expected_result_ids: set[str]) -> None:
@@ -747,3 +779,624 @@ def test_validate_invalid_zarr3(path: str, expected_result_ids: set[str]) -> Non
 
     result_ids = {r.id for r in zf.get_validation_errors()}
     assert result_ids == expected_result_ids
+
+
+@pytest.mark.ai_generated
+def test_validate_zarr3_string_array(tmp_path: Path) -> None:
+    # Variable-length strings are an extension data type in Zarr format V3,
+    # and NWB files store most of their text in them
+    zarr_path = tmp_path / "strings.zarr"
+    group = zarr.open_group(zarr_path, mode="w", zarr_format=3)
+    group.create_array("identifier", shape=(1,), dtype=str)[:] = ["session"]
+    assert dandi_file(zarr_path).get_validation_errors() == []
+
+
+@pytest.mark.ai_generated
+def test_validate_zarr3_attributes_not_an_object(tmp_path: Path) -> None:
+    # zarr-python opens an array whose attributes are a list, which the Zarr
+    # format V3 specification does not allow
+    zarr_path = tmp_path / "example.zarr"
+    zarr.open_array(zarr_path, mode="w", shape=(4,), dtype="int8", zarr_format=3)
+    meta_path = zarr_path / "zarr.json"
+    meta = json.loads(meta_path.read_text())
+    meta["attributes"] = []
+    meta_path.write_text(json.dumps(meta))
+    assert [r.id for r in dandi_file(zarr_path).get_validation_errors()] == [
+        "zarr.invalid_zarr_json"
+    ]
+
+
+@pytest.mark.ai_generated
+def test_validate_zarr2_invalid_array_metadata(tmp_path: Path) -> None:
+    # Opening the root group does not read the metadata of its arrays
+    zarr_path = tmp_path / "example.zarr"
+    group = zarr.open_group(zarr_path, mode="w", zarr_format=2)
+    group.create_array("x", shape=(4,), dtype="int8")
+    meta_path = zarr_path / "x" / ".zarray"
+    meta = json.loads(meta_path.read_text())
+    meta["order"] = "Z"
+    meta_path.write_text(json.dumps(meta))
+    assert [r.id for r in dandi_file(zarr_path).get_validation_errors()] == [
+        "zarr.invalid_metadata"
+    ]
+
+
+@pytest.mark.ai_generated
+def test_validate_zarr3_array_metadata_not_json(tmp_path: Path) -> None:
+    zarr_path = tmp_path / "example.zarr"
+    group = zarr.open_group(zarr_path, mode="w", zarr_format=3)
+    group.create_array("x", shape=(4,), dtype="int8")
+    (zarr_path / "x" / "zarr.json").write_text("not json")
+    assert [r.id for r in dandi_file(zarr_path).get_validation_errors()] == [
+        "zarr.invalid_zarr_json"
+    ]
+
+
+@pytest.mark.ai_generated
+def test_validate_zarr2_array_metadata_not_json(tmp_path: Path) -> None:
+    zarr_path = tmp_path / "example.zarr"
+    group = zarr.open_group(zarr_path, mode="w", zarr_format=2)
+    group.create_array("x", shape=(4,), dtype="int8")
+    (zarr_path / "x" / ".zarray").write_text("not json")
+    assert [r.id for r in dandi_file(zarr_path).get_validation_errors()] == [
+        "zarr.invalid_metadata"
+    ]
+
+
+@pytest.mark.ai_generated
+def test_validate_zarr2_unparseable_consolidated_metadata(tmp_path: Path) -> None:
+    # zarr-python 2.x wrote a fill value of 0 for object arrays, which
+    # zarr-python 3.x cannot parse.  hdmf-zarr wrote such arrays in NWB files
+    # (e.g. `session_start_time`) and consolidated their metadata at the root.
+    zarr_path = tmp_path / "example.zarr"
+    array_meta = {
+        "chunks": [1],
+        "compressor": None,
+        "dtype": "|O",
+        "fill_value": 0,
+        "filters": [{"id": "vlen-bytes"}],
+        "order": "C",
+        "shape": [1],
+        "zarr_format": 2,
+    }
+    metadata = {".zgroup": {"zarr_format": 2}, "session_start_time/.zarray": array_meta}
+    (zarr_path / "session_start_time").mkdir(parents=True)
+    for name, meta in metadata.items():
+        (zarr_path / name).write_text(json.dumps(meta))
+    (zarr_path / ".zmetadata").write_text(
+        json.dumps({"metadata": metadata, "zarr_consolidated_format": 1})
+    )
+    assert dandi_file(zarr_path).get_validation_errors() == []
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("zarr_version", [None, "2.18.7"])
+def test_validate_zarr_requires_zarr_python_3(
+    zarr_version: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `None` stands for zarr-python not being installed
+    if zarr_version is None:
+        monkeypatch.setitem(sys.modules, "zarr", None)
+    else:
+        monkeypatch.setattr(zarr, "__version__", zarr_version)
+    zf = dandi_file(Path(__file__).parent / VALID_STORES_PATH / "single_array.zarr")
+    results = zf.get_validation_errors()
+    assert [r.id for r in results] == ["dandi_zarr.zarr_python_required"]
+    # Installing the extra would replace the zarr-python 2 that another package
+    # in the environment may need
+    message = results[0].message or ""
+    assert ("separate environment" in message) == (zarr_version is not None)
+
+
+@pytest.mark.ai_generated
+def test_validate_deep_zarr_without_zarr_python(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    zarr_path = tmp_path / "foo.zarr"
+    zarr.save(zarr_path, np.arange(1000), np.arange(1000, 0, -1))
+    mkpaths(zarr_path, "a/b/c/d/e/f/g/h.txt")
+    monkeypatch.setitem(sys.modules, "zarr", None)
+    assert [r.id for r in dandi_file(zarr_path).get_validation_errors()] == [
+        "dandi_zarr.tree_depth_exceeded",
+        "dandi_zarr.zarr_python_required",
+    ]
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "name, min_python, expected_ids",
+    [
+        ("example.nwb.zarr", (99, 0), ["dandi_zarr.nwb_zarr_python_version"]),
+        ("example.nwb.zarr", (3, 0), []),
+        ("example.zarr", (99, 0), []),
+    ],
+    ids=["nwb-zarr-old-python", "nwb-zarr-new-python", "plain-zarr"],
+)
+def test_validate_nwb_zarr_python_version(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    min_python: tuple[int, int],
+    expected_ids: list[str],
+) -> None:
+    monkeypatch.setattr("dandi.files.zarr.NWB_ZARR_MIN_PYTHON", min_python)
+    zarr_path = tmp_path / name
+    zarr.save(zarr_path, np.arange(10))
+    results = dandi_file(zarr_path).get_validation_errors()
+    assert [r.id for r in results] == expected_ids
+    assert all(r.severity is Severity.WARNING for r in results)
+
+
+@pytest.mark.ai_generated
+def test_pytest_plugin_loads_without_zarr() -> None:
+    # pytest loads dandi's plugin through its `pytest11` entry point in any
+    # environment that has dandi installed, with or without the `zarr` extra
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; sys.modules['zarr'] = None; import dandi.pytest_plugin",
+        ],
+        check=True,
+    )
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "default_warnings", [False, True], ids=["configured-warnings", "default-warnings"]
+)
+@pytest.mark.parametrize(
+    "zarr_format, meta_name, result_id",
+    [
+        (2, ".zarray", "zarr.invalid_metadata"),
+        (3, "zarr.json", "zarr.invalid_zarr_json"),
+    ],
+)
+def test_validate_zarr_broken_metadata_symlink(
+    tmp_path: Path,
+    zarr_format: int,
+    meta_name: str,
+    result_id: str,
+    default_warnings: bool,
+) -> None:
+    # For example, git-annex content that has not been fetched
+    zarr_path = tmp_path / "example.zarr"
+    group = zarr.open_group(zarr_path, mode="w", zarr_format=zarr_format)
+    group.create_array("x", shape=(4,), dtype="int8")
+    meta_path = zarr_path / "x" / meta_name
+    meta_path.unlink()
+    try:
+        meta_path.symlink_to(tmp_path / "absent")
+    except OSError as exc:
+        pytest.skip(f"Cannot create symlink: {exc}")
+    assert validation_ids(zarr_path, default_warnings) == [result_id]
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "default_warnings", [False, True], ids=["configured-warnings", "default-warnings"]
+)
+@pytest.mark.parametrize(
+    "files, consolidated, result_ids",
+    [
+        pytest.param([], False, ["dandi_zarr.empty_group"], id="empty"),
+        pytest.param([], True, ["dandi_zarr.empty_group"], id="empty-consolidated"),
+        # Not uploaded, so not content
+        pytest.param(
+            [
+                ".git/HEAD",
+                ".datalad/config",
+                ".gitattributes",
+                "a/",
+                "b/c/",
+                "d/.git/x",
+            ],
+            False,
+            ["dandi_zarr.empty_group"],
+            id="excluded",
+        ),
+        # Not a Zarr member, which zarr-python skips with a warning
+        pytest.param(["a/b/c"], False, [], id="non-zarr-tree"),
+    ],
+)
+def test_validate_zarr2_empty_group(
+    tmp_path: Path,
+    files: list[str],
+    consolidated: bool,
+    result_ids: list[str],
+    default_warnings: bool,
+) -> None:
+    zarr_path = tmp_path / "example.zarr"
+    zarr.open_group(zarr_path, mode="w", zarr_format=2)
+    mkpaths(zarr_path, *files)
+    if consolidated:
+        zarr.consolidate_metadata(zarr_path, zarr_format=2)
+    assert validation_ids(zarr_path, default_warnings) == result_ids
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param("not json", id="not-json"),
+        pytest.param(json.dumps({"zarr_consolidated_format": 1}), id="no-metadata-key"),
+    ],
+)
+def test_validate_zarr2_invalid_consolidated_metadata(
+    tmp_path: Path, content: str
+) -> None:
+    zarr_path = tmp_path / "example.zarr"
+    group = zarr.open_group(zarr_path, mode="w", zarr_format=2)
+    group.create_array("x", shape=(4,), dtype="int8")
+    zarr.consolidate_metadata(zarr_path, zarr_format=2)
+    assert dandi_file(zarr_path).get_validation_errors() == []
+    (zarr_path / ".zmetadata").write_text(content)
+    assert [r.id for r in dandi_file(zarr_path).get_validation_errors()] == [
+        "zarr.invalid_metadata"
+    ]
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("ds", ["ds", ""], ids=["subdir", "dandiset-root"])
+@pytest.mark.parametrize(
+    "content, problem, bids_version",
+    [
+        pytest.param(
+            '{"Name": "x", "BIDSVersion": "1.9.0"}', None, "1.9.0", id="valid"
+        ),
+        pytest.param(
+            '\ufeff{"Name": "x", "BIDSVersion": "1.9.0"}', None, "1.9.0", id="bom"
+        ),
+        # Invalid but declared BIDS datasets, for the BIDS validator to report on
+        pytest.param(
+            '{"Name": "x", "BIDSVersion": ""}', None, None, id="empty-version"
+        ),
+        pytest.param(
+            '{"Name": "x", "BIDSVersion": 1.9}', None, None, id="non-string-version"
+        ),
+        pytest.param(
+            '{"Name": "x", "BIDSVersion": "1.9.0",}', None, None, id="invalid-json"
+        ),
+        pytest.param(
+            '{"Name": "\xe9t\xe9", "BIDSVersion": "1.9.0"}'.encode("latin-1"),
+            None,
+            None,
+            id="latin-1",
+        ),
+        # Not BIDS datasets
+        pytest.param(
+            '{"Name": "x"}', 'has no "BIDSVersion" field', None, id="no-version"
+        ),
+        pytest.param("[]", 'has no "BIDSVersion" field', None, id="list"),
+        pytest.param(
+            '["BIDSVersion"]', 'has no "BIDSVersion" field', None, id="list-with-key"
+        ),
+        pytest.param("", 'is not valid JSON with "BIDSVersion"', None, id="empty"),
+        pytest.param(
+            '{"Name": "x",}',
+            'is not valid JSON with "BIDSVersion"',
+            None,
+            id="invalid-json-no-version",
+        ),
+        # e.g., to annexed content which is not present
+        pytest.param(None, "cannot be read", None, id="broken-symlink"),
+    ],
+)
+def test_bids_dataset_description_bids_version(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    ds: str,
+    content: str | bytes | None,
+    problem: str | None,
+    bids_version: str | None,
+) -> None:
+    ds_path = tmp_path / ds
+    dd_path = ds_path / "dataset_description.json"
+    mkpaths(ds_path, "sub-01/sub-01.nwb", "sub-01/notes.txt")
+    if content is None:
+        try:
+            dd_path.symlink_to(tmp_path / "absent")
+        except OSError as exc:
+            pytest.skip(f"Cannot create symlink: {exc}")
+    elif isinstance(content, bytes):
+        dd_path.write_bytes(content)
+    else:
+        dd_path.write_text(content, encoding="utf-8")
+
+    assert bids_dataset_description_problem(dd_path) == problem
+    bidsdd = find_bids_dataset_description(ds_path / "sub-01", tmp_path)
+
+    def file_types(**kwargs: bool) -> dict[str, type]:
+        return {
+            df.filepath.relative_to(ds_path).as_posix(): type(df)
+            for df in find_dandi_files(tmp_path, dandiset_path=tmp_path, **kwargs)
+        }
+
+    types = file_types(allow_all=True)
+    if problem is None:
+        assert isinstance(bidsdd, BIDSDatasetDescriptionAsset)
+        assert bidsdd.bids_version == bids_version
+        assert types["dataset_description.json"] is BIDSDatasetDescriptionAsset
+        assert types["sub-01/sub-01.nwb"] is NWBBIDSAsset
+        assert "not treating" not in caplog.text
+    else:
+        assert bidsdd is None
+        assert types["dataset_description.json"] is GenericAsset
+        assert types["sub-01/sub-01.nwb"] is NWBAsset
+        assert f"{problem}, so not treating" in caplog.text
+        # and not BIDS without allow_all either, so non-NWB files are skipped
+        assert file_types() == {"sub-01/sub-01.nwb": NWBAsset}
+        # warned about the marker file only, once per walk
+        warnings = [
+            r.getMessage() for r in caplog.records if "not treating" in r.getMessage()
+        ]
+        assert len(warnings) == 2
+        assert all("dataset_description.json" in w for w in warnings)
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "standard_versions, expected",
+    [
+        (["1.11.1"], "1.11.1"),
+        # BIDS version unknown for the schema the validator used
+        ([None], "1.9.0"),
+        # no validation results to take it from
+        ([], "1.9.0"),
+    ],
+)
+def test_get_validation_bids_version(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    standard_versions: list[str | None],
+    expected: str,
+) -> None:
+    mkpaths(tmp_path, "sub-01/sub-01.nwb")
+    (tmp_path / "dataset_description.json").write_text(
+        '{"Name": "x", "BIDSVersion": "1.9.0"}'
+    )
+    results = [
+        ValidationResult(
+            id="BIDS.SOME_ISSUE",
+            origin=Origin(
+                type=OriginType.VALIDATION,
+                validator=Validator.bids_validator_deno,
+                validator_version="0",
+                standard=Standard.BIDS,
+                standard_version=v,
+                standard_schema_version="1.2.7",
+            ),
+            scope=Scope.DATASET,
+            dataset_path=tmp_path,
+        )
+        for v in standard_versions
+    ]
+    monkeypatch.setattr("dandi.files.bids.bids_validate", lambda *_a, **_kw: results)
+
+    bidsdd = dandi_file(tmp_path / "dataset_description.json", tmp_path)
+    assert isinstance(bidsdd, BIDSDatasetDescriptionAsset)
+    asset = dandi_file(
+        tmp_path / "sub-01" / "sub-01.nwb", tmp_path, bids_dataset_description=bidsdd
+    )
+    assert isinstance(asset, NWBBIDSAsset)
+    assert asset.get_validation_bids_version() == expected
+    assert bidsdd.get_validation_bids_version() == expected
+    # the declared version stays the declared one
+    assert bidsdd.bids_version == "1.9.0"
+
+
+@pytest.mark.ai_generated
+def test_get_validation_bids_version_bids_examples(
+    bids_examples: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    The version of BIDS used in validation is known
+    (https://github.com/dandi/dandi-cli/issues/1961)
+    """
+    # Do not fetch the published mapping
+    monkeypatch.setattr(_bids_version, "_published_mapping", dict)
+    ds_path = bids_examples / "ieeg_epilepsyNWB"
+    nwb_path = (
+        ds_path
+        / "sub-01"
+        / "ses-postimp"
+        / "ieeg"
+        / "sub-01_ses-postimp_task-seizure_run-01_ieeg.nwb"
+    )
+    bidsdd = find_bids_dataset_description(nwb_path.parent, ds_path)
+    assert isinstance(bidsdd, BIDSDatasetDescriptionAsset)
+    assert bidsdd.bids_version is not None
+    asset = dandi_file(nwb_path, ds_path, bids_dataset_description=bidsdd)
+    assert isinstance(asset, NWBBIDSAsset)
+    validation_bids_version = asset.get_validation_bids_version()
+    assert validation_bids_version is not None
+    assert (results := bids_validate(ds_path))
+    # the declared version, if that of the validator's schema is not known
+    assert validation_bids_version == (
+        results[0].origin.standard_version or bidsdd.bids_version
+    )
+
+
+def _data_standards(metadata: BareAsset) -> dict[str, Any]:
+    # TODO: use metadata.dataStandard directly, and type the result as
+    # dict[str, StandardsType], once min dandischema >= 0.15.0
+    return {s.name: s for s in getattr(metadata, "dataStandard", None) or []}
+
+
+@pytest.mark.ai_generated
+@pytest.mark.skipif(
+    not _SCHEMA_BAREASSET_HAS_DATASTANDARD,
+    reason="dandischema too old, no dataStandard on BareAsset",
+)
+class TestDataStandard:
+    """Tests for per-asset dataStandard population"""
+
+    BIDS = "Brain Imaging Data Structure (BIDS)"
+    HED = "Hierarchical Event Descriptors (HED)"
+    NWB = "Neurodata Without Borders (NWB)"
+    OME_NGFF = "OME/NGFF Standard"
+
+    @staticmethod
+    def _bids_dd_metadata(tmp_path: Path, content: str) -> BareAsset:
+        dd_path = tmp_path / "dataset_description.json"
+        dd_path.write_text(content)
+        return BIDSDatasetDescriptionAsset(
+            filepath=dd_path,
+            path="dataset_description.json",
+            dandiset_path=tmp_path,
+        ).get_metadata()
+
+    @pytest.mark.parametrize(
+        "description, bids_version, hed_version, hed_extensions",
+        [
+            ({"BIDSVersion": "1.9.0"}, "1.9.0", None, None),
+            ({}, None, None, None),
+            # non-string values must not cause a crash
+            ({"BIDSVersion": 1.8}, "1.8", None, None),
+            ({"BIDSVersion": "1.9.0", "HEDVersion": "8.2.0"}, "1.9.0", "8.2.0", None),
+            ({"BIDSVersion": "1.9.0", "HEDVersion": []}, "1.9.0", None, None),
+            # library schemas, with and without namespace prefix
+            (
+                {
+                    "BIDSVersion": "1.9.0",
+                    "HEDVersion": ["8.2.0", "sc:score_1.0.0", "lang_1.1.0"],
+                },
+                "1.9.0",
+                "8.2.0",
+                {"score": "1.0.0", "lang": "1.1.0"},
+            ),
+            # partnered library schema without explicit standard schema
+            (
+                {"BIDSVersion": "1.10.0", "HEDVersion": "score_2.1.0"},
+                "1.10.0",
+                None,
+                {"score": "2.1.0"},
+            ),
+            # prefixed standard schema
+            (
+                {"BIDSVersion": "1.9.0", "HEDVersion": ["ts:8.3.0"]},
+                "1.9.0",
+                "8.3.0",
+                None,
+            ),
+            # non-string entries are ignored
+            (
+                {"BIDSVersion": "1.9.0", "HEDVersion": [{"8.2.0": 1}, "8.2.0"]},
+                "1.9.0",
+                "8.2.0",
+                None,
+            ),
+        ],
+    )
+    def test_bids_dataset_description(
+        self,
+        tmp_path: Path,
+        description: dict,
+        bids_version: str | None,
+        hed_version: str | None,
+        hed_extensions: dict[str, str] | None,
+    ) -> None:
+        standards = _data_standards(
+            self._bids_dd_metadata(
+                tmp_path, json.dumps({"Name": "Test", **description})
+            )
+        )
+        assert standards[self.BIDS].version == bids_version
+        if "HEDVersion" in description and description["HEDVersion"]:
+            assert set(standards) == {self.BIDS, self.HED}
+            hed = standards[self.HED]
+            assert hed.version == hed_version
+            if hed_extensions is None:
+                assert hed.extensions is None
+            else:
+                assert hed.extensions is not None
+                assert {e.name: e.version for e in hed.extensions} == hed_extensions
+        else:
+            assert set(standards) == {self.BIDS}
+
+    @pytest.mark.parametrize("content", ["{not json", "[]"])
+    def test_bids_dataset_description_invalid(
+        self, tmp_path: Path, content: str
+    ) -> None:
+        standards = _data_standards(self._bids_dd_metadata(tmp_path, content))
+        assert set(standards) == {self.BIDS}
+        assert standards[self.BIDS].version is None
+
+    def test_bids_dataset_assets(self, simple1_nwb: Path, tmp_path: Path) -> None:
+        """All assets in a BIDS dataset declare BIDS, dataset_description.json
+        also declares HED"""
+        (tmp_path / "dataset_description.json").write_text(
+            json.dumps({"Name": "Test", "BIDSVersion": "1.9.0", "HEDVersion": "8.2.0"})
+        )
+        (tmp_path / "participants.tsv").write_text("participant_id\nsub-01\n")
+        session = tmp_path / "sub-01" / "ses-1"
+        nwb_path = session / "ecephys" / "sub-01_ses-1_ecephys.nwb"
+        nwb_path.parent.mkdir(parents=True)
+        shutil.copy(simple1_nwb, nwb_path)
+        zarr.save(
+            session / "micr" / "sub-01_ses-1_sample-A_SPIM.ome.zarr", np.arange(10)
+        )
+        files = {
+            f.path: f
+            for f in find_dandi_files(tmp_path, dandiset_path=tmp_path)
+            if isinstance(f, LocalAsset)
+        }
+        expected = {
+            "dataset_description.json": {self.BIDS: "1.9.0", self.HED: "8.2.0"},
+            "participants.tsv": {self.BIDS: "1.9.0"},
+            "sub-01/ses-1/ecephys/sub-01_ses-1_ecephys.nwb": {
+                self.BIDS: "1.9.0",
+                self.NWB: get_nwb_version(simple1_nwb),
+            },
+            "sub-01/ses-1/micr/sub-01_ses-1_sample-A_SPIM.ome.zarr": {
+                self.BIDS: "1.9.0",
+                self.OME_NGFF: None,
+            },
+        }
+        assert set(files) == set(expected)
+        for path, versions in expected.items():
+            standards = _data_standards(
+                files[path].get_metadata(digest=DUMMY_DANDI_ETAG)
+            )
+            assert {name: s.version for name, s in standards.items()} == versions, path
+
+    def test_nwb(self, simple1_nwb: Path, tmp_path: Path) -> None:
+        nwb_path = tmp_path / "sub-1.nwb"
+        shutil.copy(simple1_nwb, nwb_path)
+        with h5py.File(nwb_path, "a") as f:
+            specs = f.require_group("specifications")
+            specs.create_group("ndx-test/0.1.0")
+            specs.create_group("ndx-test/0.2.0")
+        metadata = NWBAsset(
+            filepath=nwb_path, path="sub-1.nwb", dandiset_path=tmp_path
+        ).get_metadata()
+        nwb = _data_standards(metadata)[self.NWB]
+        assert nwb.version == get_nwb_version(nwb_path)
+        assert nwb.extensions is not None
+        assert [(e.name, e.version) for e in nwb.extensions] == [("ndx-test", "0.2.0")]
+
+    def test_nwb_unreadable(self, tmp_path: Path) -> None:
+        nwb_path = tmp_path / "sub-1.nwb"
+        nwb_path.write_text("not an HDF5 file")
+        metadata = NWBAsset(
+            filepath=nwb_path, path="sub-1.nwb", dandiset_path=tmp_path
+        ).get_metadata(ignore_errors=True)
+        nwb = _data_standards(metadata)[self.NWB]
+        assert nwb.version is None
+        assert nwb.extensions is None
+
+    @pytest.mark.parametrize(
+        "path, expected",
+        [
+            ("sample.ome.zarr", True),
+            ("sample_1.5x.ome.zarr", True),
+            ("sample.zarr", False),
+        ],
+    )
+    def test_zarr(self, tmp_path: Path, path: str, expected: bool) -> None:
+        zarr_path = tmp_path / path
+        zarr.save(zarr_path, np.arange(10))
+        zf = dandi_file(zarr_path, tmp_path)
+        assert isinstance(zf, ZarrAsset)
+        standards = _data_standards(zf.get_metadata())
+        assert (self.OME_NGFF in standards) is expected

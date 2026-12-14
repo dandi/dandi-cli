@@ -85,6 +85,29 @@ you can also run `tox` with `lint` and `typing`:
 tox -e lint,typing
 ```
 
+`tox -e lint` also checks for duplicated code (with
+[jscpd](https://github.com/kucherenko/jscpd), configured in `.jscpd.json`).
+To run only that check and see its statistics:
+```
+tox -e duplication
+```
+It fails if duplicated lines exceed the threshold in `.jscpd.json`, or on a
+clone missing from `.jscpd-baseline.json`, the clones accepted so far.  Editing
+code that is already duplicated changes its clone, so it is flagged too.
+Docstrings are not counted (`ignorePattern` in `.jscpd.json`): an overriding
+method may well repeat its base class's docstring.
+Either remove the duplication, or, if it is intended, accept it and commit the
+updated baseline:
+```
+pre-commit run --hook-stage manual jscpd-update-baseline --all-files
+```
+(pre-commit reports this hook as failed when it changes the baseline.)  As the
+baseline lists only fingerprints, say in the pull request which clones it
+accepts: the check printed them as `[NEW]`.  Do the same after bumping jscpd's
+version, which may fingerprint clones differently.  To resolve a merge conflict
+in `.jscpd-baseline.json`, take master's version
+(`git checkout master -- .jscpd-baseline.json`) and run the hook again.
+
 To build documentation:
 ```
 tox -e docs
@@ -202,7 +225,11 @@ Most of these are enforced automatically by `pre-commit` hooks (see below).
   `NotFoundError`)
 - **Docstrings**: NumPy style for public APIs
 - **Imports**: stdlib → third-party → local (alphabetical within groups)
-- **Import placement**: Always top-level; never inside functions or methods
+- **Import placement**: Always top-level; never inside functions or methods,
+  unless there is a concrete reason: a circular dependency, or heavy
+  transitive imports (`pynwb`/`h5py`/`nwbinspector`) that would slow down
+  module load for unrelated code paths.  Mark the latter with
+  `# Avoid heavy import by importing within function:`
 - **Walrus operator**: Use `:=` where it simplifies code (e.g. `if (x := expr()):`
   instead of a separate assign-then-check)
 - **CLI**: Click library with `DYMGroup` (did-you-mean suggestions)
@@ -240,6 +267,10 @@ The following hooks run on commit (`.pre-commit-config.yaml`):
 3. isort (import sorting)
 4. codespell (spell checking)
 5. flake8 (linting)
+6. reuse (license and copyright information, see `REUSE.toml`)
+7. jscpd (code duplication, as in `tox -e duplication`).  jscpd comes only as
+   wheels, which on Linux need glibc 2.34 or newer; on older systems, commit
+   with `SKIP=jscpd`.
 
 Because black and isort auto-fix files, a commit that triggers fixes will
 fail the first time.  Simply re-run `git commit` — the second attempt should
@@ -326,12 +357,16 @@ Examples in the code (links are to the 0.81.0 release):
 - `mkzarr()` in
   [`dandi/files/zarr.py`](https://github.com/dandi/dandi-cli/blob/0.81.0/dandi/files/zarr.py#L603-L612)
   reuses an existing Zarr on either the old or the new server error message.
-
-Bulk asset deletion
-([dandi-cli#1960](https://github.com/dandi/dandi-cli/pull/1960), using the
-endpoint from [dandi-archive#2920](https://github.com/dandi/dandi-archive/pull/2920))
-is in progress; it falls back to deleting assets one at a time on servers
-without the endpoint.
+- Bulk asset deletion
+  ([dandi-cli#1960](https://github.com/dandi/dandi-cli/pull/1960), using the
+  endpoint from [dandi-archive#2920](https://github.com/dandi/dandi-archive/pull/2920),
+  released in dandi-archive 1.2.1) senses the endpoint from the response to
+  the first bulk deletion request.  A 404 is only taken to mean that the
+  endpoint is missing once a request for the Dandiset version succeeds; the
+  result is remembered on the `DandiAPIClient`, and the assets are then
+  deleted one at a time with the single-asset endpoint, logging the fallback
+  at INFO level.  See `RemoteDandiset._bulk_delete_assets()` in
+  `dandi/dandiapi.py`.
 
 ## Test infrastructure
 
@@ -367,16 +402,104 @@ New markers must be registered in `pytest_configure()` in
 
 - Default timeout: 300 s per test
 - `--tb=short --durations=10`
-- `filterwarnings = error` with specific ignores for known third-party warnings
+- `filterwarnings = error` with specific ignores for known third-party warnings.
+  Users get warnings as warnings, though, and so do test runs without our
+  `tox.ini`, e.g. `pytest --pyargs dandi` in dandi-schema's test-dandi-cli
+  workflow.  Code should therefore not behave differently when a warning is an
+  error, as it does when it catches an exception that a warning raises only
+  then; zarr-python 3, for one, warns where one might expect an exception.
+  The `default-warnings` job of `run-tests.yml` runs the tests with
+  `-W default`, which takes precedence over `filterwarnings`, so that no
+  warning is an error; a test can also validate both ways, as
+  `validation_ids()` in `dandi/tests/test_files.py` does.
 
 ## CI/CD
 
-- `run-tests.yml` — full test matrix: Python 3.10–3.13 × Ubuntu,
-  macOS (M1 + Intel), Windows
-- `lint.yml` — codespell + flake8
+- `run-tests.yml` — full test matrix: Python 3.11–3.14 × Ubuntu,
+  macOS (M1 + Intel), Windows, plus jobs in special modes (e.g.
+  `default-warnings`, `nfs`, `lowest-deps`)
+- `lint.yml` — codespell only, to annotate typos in the pull request diff
+- [pre-commit.ci](https://pre-commit.ci) — all pre-commit hooks (black,
+  isort, codespell, flake8, reuse, jscpd) on pull requests and pushes: the same
+  hooks `tox -e lint` runs locally.  It also opens a quarterly pull request
+  updating the hooks, which needs a label (e.g. `internal`) before merging.
 - `typing.yml` — mypy
 - `docs.yml` — Sphinx build
 - `release.yml` — automated release via `auto` (see below)
+
+### Development setups
+
+The `dandi-api` runs of `run-tests.yml` test against the
+`dandiarchive/dandiarchive-api` image from Docker Hub, i.e. dandi-archive's
+`master`.  A feature still in development on both sides -- a dandi-archive
+pull request, or a stack of them, and the dandi-cli pull request(s) with the
+client side -- cannot be tested that way before the dandi-archive side is
+merged.  For that, `run-tests.yml` has *development setups*: extra entries
+under `include:` of its test matrix, each with
+
+- `dev_setup` -- a name for the setup, which shows up in the name of the job;
+- `dandi_archive` -- what to merge into dandi-archive's `master` before
+  building the image from it (`dev/django-public.Dockerfile`), instead of
+  pulling the one from Docker Hub;
+- `dandi_cli` -- what to merge into the dandi-cli being tested (the pull
+  request's merge commit, or `master`).
+
+Both are space-separated lists of pull request numbers and/or branch names of
+the respective repository, merged in the order given by
+`.github/scripts/merge-refs.sh`; either may be left out (`dandi_archive:
+master` tests against dandi-archive's `master` built on the spot).  For
+example:
+
+```yaml
+- os: ubuntu-latest
+  python: '3.11'
+  mode: dandi-api
+  dev_setup: zarr-upload-urls
+  dandi_archive: '3018'
+  dandi_cli: '1997'
+- os: ubuntu-latest
+  python: '3.11'
+  mode: dandi-api
+  dev_setup: zarr-publishing
+  dandi_archive: '3018 3006'
+  dandi_cli: '1997 1988'
+```
+
+Here dandi-archive#3006 is stacked upon dandi-archive#3018, and so are their
+client sides, dandi-cli#1988 upon dandi-cli#1997.  There is a setup per level
+of the stacks, i.e. per state the two repositories will be in as the pull
+requests get merged, bottom first.  That is also how a pull request gets
+tested without the ones stacked upon it: give it a setup that does not list
+them.
+
+Such a run happens whenever the tests run (pull requests, pushes to `master`,
+nightly), so that each of the listed dandi-cli pull requests gets tested in
+combination with the others (merging a pull request into itself changes
+nothing), and so does any unrelated change.  Things to know:
+
+- Pull requests that do not merge cleanly with one another fail the run with
+  an error naming the conflicting files.  Resolve that in the pull requests,
+  e.g. by stacking one upon the other, like the ones above, or list a (draft)
+  pull request that merges them -- first, followed by the pull requests it
+  combines.  Rebase the upper one, or merge them into the combining one again,
+  when they move on in a way that conflicts with it.
+- A pull request merged into the default branch meanwhile gets a warning, and
+  what is based on it (stacked upon it, or combining it) still merges, even if
+  it was squashed.  One closed without merging is an error, and so is a list
+  with nothing but merged pull requests: update the setup (`dandi_archive:
+  master` until Docker Hub has the image of that dandi-archive, some 10
+  minutes after the merge), and remove it once all its pull requests are
+  merged, as the regular runs cover it from then on.  A pull request can make
+  that change to the setup itself, for it to take effect as it is merged.
+- A setup that breaks -- its pull requests move on -- fails that job for every
+  pull request and for `master`, whatever they change.
+- A setup's job runs code of the listed pull requests, so list only ones you
+  would run CI for.  Its coverage is not uploaded to Codecov.
+- To reproduce a setup locally, run `merge-refs.sh` in clones of both
+  repositories (it needs `gh`), build the image with
+  `docker build -t dandiarchive/dandiarchive-api -f dev/django-public.Dockerfile .`
+  in dandi-archive's, and run the tests with
+  `DANDI_TESTS_PULL_DOCKER_COMPOSE=0`.
 
 ## Environment variables
 

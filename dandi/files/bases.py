@@ -18,7 +18,7 @@ from dandischema.consts import DANDI_SCHEMA_VERSION
 from dandischema.digests.dandietag import DandiETag
 from dandischema.models import BareAsset, CommonModel
 from dandischema.models import Dandiset as DandisetMeta
-from dandischema.models import get_schema_version
+from dandischema.models import StandardsType, get_schema_version, nwb_standard
 from packaging.version import Version
 from pydantic import ValidationError
 from pydantic_core import ErrorDetails
@@ -47,7 +47,62 @@ from dandi.validate._types import (
     Validator,
 )
 
+# True when the installed dandischema exposes the per-asset dataStandard field
+# and related StandardsType enhancements (version, extensions) and
+# hed_standard.  All of these ship together in DANDI schema 0.8.1, expected to
+# be released in dandischema 0.15.0.
+# TODO: remove this guard (and all branches that check it) once the minimum
+# required dandischema version is >= 0.15.0.
+_SCHEMA_BAREASSET_HAS_DATASTANDARD = "dataStandard" in BareAsset.model_fields
+if not _SCHEMA_BAREASSET_HAS_DATASTANDARD and Version(
+    dandischema.__version__
+) >= Version("0.15.0"):
+    raise RuntimeError(
+        f"dandischema {dandischema.__version__} should have "
+        f"'dataStandard' field on BareAsset"
+    )
+
 lgr = dandi.get_logger()
+
+
+def _add_data_standard(metadata: BareAsset, standard: StandardsType) -> None:
+    """Add ``standard`` to ``metadata.dataStandard`` unless already listed
+
+    A no-op if the installed dandischema has no per-asset ``dataStandard``.
+    """
+    if not _SCHEMA_BAREASSET_HAS_DATASTANDARD:
+        return
+    # TODO: use metadata.dataStandard directly once min dandischema >= 0.15.0
+    cur = getattr(metadata, "dataStandard", None)
+    if cur is None:
+        setattr(metadata, "dataStandard", [standard])
+    elif standard not in cur:
+        cur.append(standard)
+
+
+def _get_nwb_data_standard(filepath: str | Path) -> StandardsType:
+    """NWB ``StandardsType`` with the version and extensions (e.g. ``ndx-*``)
+    used by the NWB file, as far as they could be determined"""
+    # Avoid heavy import by importing within function:
+    from dandi.pynwb_utils import get_nwb_extensions, get_nwb_version
+
+    kwargs: dict[str, Any] = dict(nwb_standard)
+    try:
+        if version := get_nwb_version(filepath):
+            kwargs["version"] = version
+        if extensions := get_nwb_extensions(filepath):
+            kwargs["extensions"] = [
+                StandardsType(name=name, version=ver)  # type: ignore[call-arg]
+                for name, ver in sorted(extensions.items())
+            ]
+    except Exception:
+        lgr.debug(
+            "Failed to extract NWB version or extensions from %s",
+            filepath,
+            exc_info=True,
+        )
+    return StandardsType(**kwargs)
+
 
 # TODO -- should come from schema.  This is just a simplistic example for now
 _required_dandiset_metadata_fields = ["identifier", "name", "description"]
@@ -178,6 +233,27 @@ class LocalAsset(DandiFile):
     path: str
 
     _DUMMY_DIGEST = DUMMY_DANDI_ETAG
+
+    # What the asset is, whatever its class: false unless a subclass says so
+
+    @property
+    def is_nwb(self) -> bool:
+        """
+        Whether the asset is an NWB file, stored as HDF5 (`NWBAsset`) or as
+        Zarr (a `ZarrAsset` named :file:`*.nwb.zarr`)
+        """
+        return False
+
+    @property
+    def is_bids(self) -> bool:
+        """Whether the asset is part of a BIDS dataset"""
+        return False
+
+    @property
+    def is_ome(self) -> bool:
+        """Whether the asset is an OME file, stored as Zarr (a `ZarrAsset`
+        named :file:`*.ome.zarr`)"""
+        return False
 
     @abstractmethod
     def get_digest(self) -> Digest:
@@ -384,18 +460,16 @@ class LocalFileAsset(LocalAsset):
         yield {"status": "initiating upload"}
         lgr.debug("%s: Beginning upload", asset_path)
         total_size = pre_upload_size_check(self.filepath)
+        init_json = {
+            "contentSize": total_size,
+            "digest": {
+                "algorithm": "dandi:dandi-etag",
+                "value": filetag,
+            },
+            "dandiset": dandiset.identifier,
+        }
         try:
-            resp = client.post(
-                "/uploads/initialize/",
-                json={
-                    "contentSize": total_size,
-                    "digest": {
-                        "algorithm": "dandi:dandi-etag",
-                        "value": filetag,
-                    },
-                    "dandiset": dandiset.identifier,
-                },
-            )
+            resp = client.post("/uploads/initialize/", json=init_json)
         except requests.HTTPError as e:
             if e.response is not None and e.response.status_code == 409:
                 lgr.debug("%s: Blob already exists on server", asset_path)
@@ -470,8 +544,26 @@ class LocalFileAsset(LocalAsset):
                                 f" client says {filetag}"
                             )
                     # else: Error? Warning?
-                    resp = client.post(f"/uploads/{upload_id}/validate/")
-                    blob_id = resp["blob_id"]
+                    try:
+                        resp = client.post(f"/uploads/{upload_id}/validate/")
+                    except requests.HTTPError as e:
+                        if e.response is None or e.response.status_code != 409:
+                            raise
+                        # An identical blob was uploaded concurrently (e.g.,
+                        # for another file with the same content), and the
+                        # server does not provide its id here.
+                        lgr.debug(
+                            "%s: Identical blob was created concurrently;"
+                            " looking up its id",
+                            asset_path,
+                        )
+                        blob_id = e.response.headers.get(
+                            "Location"
+                        ) or _lookup_existing_blob_id(client, init_json)
+                        if blob_id is None:
+                            raise
+                    else:
+                        blob_id = resp["blob_id"]
             except Exception:
                 post_upload_size_check(self.filepath, total_size, True)
                 raise
@@ -504,10 +596,19 @@ class LocalFileAsset(LocalAsset):
 
 
 class NWBAsset(LocalFileAsset):
-    """Representation of a local NWB file"""
+    """
+    Representation of a local NWB file (HDF5) or folder (Zarr)
+
+    Its methods take any `LocalAsset` which `is_nwb` as ``self``, so that
+    assets of other classes, e.g. NWB files stored as Zarr, can use them.
+    """
+
+    @property
+    def is_nwb(self) -> bool:
+        return True
 
     def get_metadata(
-        self,
+        self: LocalAsset,
         digest: Digest | None = None,
         ignore_errors: bool = True,
     ) -> BareAsset:
@@ -528,11 +629,13 @@ class NWBAsset(LocalFileAsset):
             else:
                 raise
         metadata.path = self.path
+        if _SCHEMA_BAREASSET_HAS_DATASTANDARD:
+            _add_data_standard(metadata, _get_nwb_data_standard(self.filepath))
         return metadata
 
     # TODO: @validate_cache.memoize_path
     def get_validation_errors(
-        self,
+        self: LocalAsset,
         schema_version: str | None = None,
         devel_debug: bool = False,
         missing_file_content: MissingFileContent | None = None,
@@ -563,8 +666,8 @@ class NWBAsset(LocalFileAsset):
             errors.extend(pynwb_validate(self.filepath, devel_debug=devel_debug))
             if schema_version is not None:
                 errors.extend(
-                    super().get_validation_errors(
-                        schema_version=schema_version, devel_debug=devel_debug
+                    LocalAsset.get_validation_errors(
+                        self, schema_version=schema_version, devel_debug=devel_debug
                     )
                 )
             else:
@@ -613,12 +716,11 @@ class NWBAsset(LocalFileAsset):
                     )
 
         # Avoid circular imports by importing within function:
-        from .bids import NWBBIDSAsset
         from ..metadata.nwb import get_metadata as get_nwb_metadata
         from ..organize import validate_organized_path, validate_organized_path_metadata
 
         # Path-layout validation always runs (doesn't need content)
-        if not isinstance(self, NWBBIDSAsset) and self.dandiset_path is not None:
+        if not self.is_bids and self.dandiset_path is not None:
             layout_errors = validate_organized_path(
                 self.path, self.filepath, self.dandiset_path
             )
@@ -692,6 +794,25 @@ class LocalDirectoryAsset(LocalAsset, Generic[P]):
     def size(self) -> int:
         """The total size of the files in the directory"""
         return sum(p.size for p in self.iterfiles())
+
+
+def _lookup_existing_blob_id(
+    client: RESTFullAPIClient, init_json: dict[str, Any]
+) -> str | None:
+    """
+    Ask the server to initialize an upload for a blob and return the id of the
+    identical blob if the server reports (via a 409 with a ``Location``
+    header) that it already exists, or `None` if there is no such blob.  Note
+    that if there is no such blob, the server starts a new upload, which is
+    left uncompleted (and is expected to expire server-side).
+    """
+    try:
+        client.post("/uploads/initialize/", json=init_json)
+    except requests.HTTPError as e:
+        if e.response is not None and e.response.status_code == 409:
+            return e.response.headers.get("Location")
+        raise
+    return None
 
 
 def _upload_blob_part(

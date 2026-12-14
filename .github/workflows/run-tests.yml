@@ -9,6 +9,10 @@ on:
   schedule:
     - cron: '0 6 * * *'
 
+# Development setups run code of pull requests not merged yet
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref_name }}
   cancel-in-progress: true
@@ -56,6 +60,13 @@ jobs:
             instance_name: EMBER-DANDI
             instance_identifier: 'RRID:SCR_026700'
             doi_prefix: '10.82754'
+          # Development setups: see "Development setups" in DEVELOPMENT.md
+          - os: ubuntu-latest
+            python: '3.11'
+            mode: dandi-api
+            dev_setup: zarr-publishing
+            dandi_archive: '3006'  # Allow publishing dandisets which contain zarrs
+            dandi_cli: '1988'      # Upload changes to a published Zarr as a new Zarr
           - os: ubuntu-latest
             python: 3.14
             mode: obolibrary-only
@@ -67,6 +78,12 @@ jobs:
           - os: ubuntu-latest
             python: 3.14
             mode: dev-deps
+          # No warning made an error, unlike in tox.ini: as users run dandi,
+          # and as its tests run without our tox.ini, e.g. on Python 3.11 in
+          # dandi-schema's test-dandi-cli
+          - os: ubuntu-latest
+            python: '3.11'
+            mode: default-warnings
           - os: ubuntu-latest
             python: '3.11'
             mode: nfs
@@ -81,6 +98,16 @@ jobs:
         # Fetch all commits so that versioneer will return something compatible
         # with semantic-version
         fetch-depth: 0
+        persist-credentials: false
+
+    - name: Merge the dandi-cli refs of the development setup
+      if: matrix.dandi_cli
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REFS: ${{ matrix.dandi_cli }}
+      run: |
+        read -ra refs <<<"$REFS"
+        .github/scripts/merge-refs.sh dandi/dandi-cli "${refs[@]}"
 
     - name: Set up Python ${{ matrix.python }}
       uses: actions/setup-python@v7
@@ -142,10 +169,13 @@ jobs:
 
     - name: Run all tests except those involving obolibrary
       if: matrix.mode != 'dandi-api' && matrix.mode != 'obolibrary-only' && matrix.mode != 'lowest-deps'
+      env:
+        # `-W` takes precedence over tox.ini's `filterwarnings`
+        WARNINGS_OPTS: ${{ matrix.mode == 'default-warnings' && '-W default' || '' }}
       # Start coverage before pytest, which loads dandi's pytest plugin (and
       # thus imports most of dandi) before pytest-cov would start it
       run: |
-        python -m coverage run -m pytest -s -v -m "not obolibrary" dandi
+        python -m coverage run -m pytest -s -v -m "not obolibrary" $WARNINGS_OPTS dandi
         python -m coverage combine
         python -m coverage xml
 
@@ -159,6 +189,17 @@ jobs:
       run: |
         python -m pytest -s -v -m obolibrary dandi
 
+    # zarr-python and zarr-metadata come with the optional `zarr` extra, which
+    # every other job installs through the `test` extra.  `pytest --help`
+    # loads dandi's pytest plugin, which pytest loads wherever dandi is installed.
+    - name: Check that dandi and its pytest plugin load without the zarr extra
+      if: matrix.mode == 'obolibrary-only'
+      run: |
+        pip uninstall -y zarr zarr-metadata
+        dandi --help
+        cd "$(mktemp -d)"
+        python -m pytest --help > /dev/null
+
     - name: Smoke test example code in docs
       if: matrix.mode != 'dandi-api' && matrix.mode != 'lowest-deps' && github.event_name == 'schedule'
       run: |
@@ -167,6 +208,24 @@ jobs:
         for f in *.py
         do python "$f"
         done
+
+    - name: Build the dandi-archive image of the development setup
+      if: matrix.mode == 'dandi-api' && matrix.dandi_archive
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REFS: ${{ matrix.dandi_archive }}
+      run: |
+        read -ra refs <<<"$REFS"
+        git clone https://github.com/dandi/dandi-archive "$RUNNER_TEMP/dandi-archive"
+        cd "$RUNNER_TEMP/dandi-archive"
+        "$GITHUB_WORKSPACE/.github/scripts/merge-refs.sh" \
+            dandi/dandi-archive "${refs[@]}"
+        docker build \
+            -t dandiarchive/dandiarchive-api \
+            -f dev/django-public.Dockerfile \
+            .
+        # Have the tests use this image instead of pulling the one from Docker Hub
+        echo DANDI_TESTS_PULL_DOCKER_COMPOSE=0 >> "$GITHUB_ENV"
 
     - name: Run DANDI API tests only
       if: matrix.mode == 'dandi-api'
@@ -200,6 +259,8 @@ jobs:
           down -v
 
     - name: Upload coverage to Codecov
+      # A development setup tests code that is not (all) in the commit
+      if: ${{ !matrix.dev_setup }}
       uses: codecov/codecov-action@v7
       with:
         token: ${{ secrets.CODECOV_TOKEN }}

@@ -199,6 +199,10 @@ IMAGE_FILE_EXTENSIONS = [".png", ".jpg", ".jpeg", ".gif"]
 
 ZARR_EXTENSIONS = [".ngff", ".zarr"]
 
+#: Extensions (compared case-insensitively) of HDF5-based files (such as NWB),
+#: which `RemoteReadableAsset.open()` reads with remfile
+HDF5_FILE_EXTENSIONS = (".nwb", ".h5", ".hdf5")
+
 #: Maximum allowed depth of a Zarr directory tree
 MAX_ZARR_DEPTH = 7
 
@@ -215,6 +219,10 @@ ZARR_UPLOAD_BATCH_SIZE = 255
 
 #: Maximum number of Zarr directory entries to delete at once
 ZARR_DELETE_BATCH_SIZE = 100
+
+#: Maximum number of assets to delete from a Dandiset version in a single
+#: bulk deletion request
+BULK_DELETE_BATCH_SIZE = 100
 
 BIDS_DATASET_DESCRIPTION = "dataset_description.json"
 

@@ -2,11 +2,13 @@
 
 [![Tests](https://github.com/dandi/dandi-cli/workflows/Tests/badge.svg)](https://github.com/dandi/dandi-cli/actions?query=workflow%3ATests)
 [![codecov.io](https://codecov.io/github/dandi/dandi-cli/coverage.svg?branch=master)](https://codecov.io/github/dandi/dandi-cli?branch=master)
+[![pre-commit.ci status](https://results.pre-commit.ci/badge/github/dandi/dandi-cli/master.svg)](https://results.pre-commit.ci/latest/github/dandi/dandi-cli/master)
 [![Conda](https://anaconda.org/conda-forge/dandi/badges/version.svg)](https://anaconda.org/conda-forge/dandi)
 [![Gentoo (::science)](https://repology.org/badge/version-for-repo/gentoo_ovl_science/dandi-cli.svg?header=Gentoo%20%28%3A%3Ascience%29)](https://repology.org/project/dandi-cli/versions)
 [![GitHub release](https://img.shields.io/github/release/dandi/dandi-cli.svg)](https://GitHub.com/dandi/dandi-cli/releases/)
 [![PyPI version fury.io](https://badge.fury.io/py/dandi.svg)](https://pypi.python.org/pypi/dandi/)
 [![Documentation Status](https://readthedocs.org/projects/dandi/badge/?version=latest)](https://dandi.readthedocs.io/en/latest/?badge=latest)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.3692138.svg)](https://doi.org/10.5281/zenodo.3692138)
 
 The [DANDI Python client](https://pypi.org/project/dandi/) allows you to:
 
@@ -28,6 +30,11 @@ and [conda-forge](https://anaconda.org/conda-forge/dandi).  Install them in your
 conda) environment via
 
     pip install dandi
+
+To validate or upload Zarr assets, install the `zarr` extra, which adds
+zarr-python 3 and zarr-metadata:
+
+    pip install "dandi[zarr]"
 
 or
 

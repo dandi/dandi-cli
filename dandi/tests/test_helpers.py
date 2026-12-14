@@ -1,7 +1,9 @@
+from base64 import b64encode
 from operator import attrgetter
 from pathlib import Path
 from typing import TypedDict
 
+from ..dandiapi import RemoteZarrAsset
 from ..files.zarr import get_zarr_format_version
 
 
@@ -24,6 +26,25 @@ def assert_dirtrees_eq(tree1: Path, tree2: Path) -> None:
             assert p1.read_text() == p2.read_text()
         else:
             assert p1.read_bytes() == p2.read_bytes()
+
+
+def make_zarr_pending(asset: RemoteZarrAsset) -> None:
+    """
+    Make the Zarr of ``asset`` "Pending", as an upload interrupted before
+    finalizing it would, without changing its content: request an upload URL
+    for the content already at one of its entries.
+    """
+    entry = next(asset.iterfiles())
+    asset.client.post(
+        f"/zarr/{asset.zarr}/files/",
+        json=[
+            {
+                "path": str(entry),
+                "base64md5": b64encode(bytes.fromhex(entry.digest.value)).decode(),
+            }
+        ],
+    )
+    assert asset.client.get(f"/zarr/{asset.zarr}/")["status"] == "Pending"
 
 
 def zarr_format_of(path: Path) -> str:

@@ -9,6 +9,7 @@
 .mypy_cache/
 .pytest_cache/
 .ruff_cache/
+.tmp/
 .tox/
 .venv*/
 __pycache__/
@@ -21,4 +22,5 @@ venv/
 venvs/
 .DS_Store
 .duct
+uv.lock
 .lad/tmp/

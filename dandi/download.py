@@ -1204,20 +1204,35 @@ def _download_zarr(
                 empty_dirs.append(d.parent)
 
         if "skipped" not in final_out["message"]:
-            zarr_checksum = asset.get_digest().value
-            local_checksum = get_zarr_checksum(zarr_basepath, known=digests)
-            if zarr_checksum != local_checksum:
-                msg = f"Zarr checksum: downloaded {local_checksum} != {zarr_checksum}"
-                yield {"checksum": "differs", "status": "error", "message": msg}
-                lgr.debug("%s is different: %s.", zarr_basepath, msg)
-                return
-            else:
-                yield {"checksum": "ok"}
-                lgr.debug(
-                    "Verified that %s has correct Zarr checksum %s",
+            try:
+                zarr_checksum = asset.get_digest().value
+            except NotFoundError:
+                # The server has yet to ingest the Zarr, e.g. while its
+                # ingestion is deferred (dandi-archive#3018).  The downloaded
+                # files' checksums were still verified.
+                lgr.warning(
+                    "%s: The server has not computed the Zarr's checksum yet;"
+                    " skipping its verification",
                     zarr_basepath,
-                    zarr_checksum,
                 )
+                yield {"checksum": "-"}
+            else:
+                local_checksum = get_zarr_checksum(zarr_basepath, known=digests)
+                if zarr_checksum != local_checksum:
+                    msg = (
+                        f"Zarr checksum: downloaded {local_checksum}"
+                        f" != {zarr_checksum}"
+                    )
+                    yield {"checksum": "differs", "status": "error", "message": msg}
+                    lgr.debug("%s is different: %s.", zarr_basepath, msg)
+                    return
+                else:
+                    yield {"checksum": "ok"}
+                    lgr.debug(
+                        "Verified that %s has correct Zarr checksum %s",
+                        zarr_basepath,
+                        zarr_checksum,
+                    )
 
     yield {"status": "done"}
 

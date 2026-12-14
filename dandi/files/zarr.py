@@ -2,18 +2,20 @@ from __future__ import annotations
 
 from base64 import b64encode
 from collections import Counter
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from contextlib import closing
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import Enum
+from importlib.util import find_spec
 import json
 import math
 import os
 import os.path
 from pathlib import Path
 import random
+import sys
 from time import sleep
 from typing import TYPE_CHECKING, Any, Optional
 import urllib.parse
@@ -21,8 +23,8 @@ import urllib.parse
 if TYPE_CHECKING:
     from ..upload import ZarrMode
 
-from dandischema.models import BareAsset, DigestType
-from pydantic import BaseModel, ConfigDict, ValidationError
+from dandischema.models import BareAsset, DigestType, StandardsType, ome_ngff_standard
+from packaging.version import Version
 import requests
 from zarr_checksum.tree import ZarrChecksumTree
 
@@ -41,6 +43,7 @@ from dandi.dandiapi import (
     RemoteZarrAsset,
     RemoteZarrEntry,
     RESTFullAPIClient,
+    _zarr_ingestion_deferred_until,
     set_asset_schema_key,
 )
 from dandi.exceptions import UploadError
@@ -55,7 +58,7 @@ from dandi.utils import (
     pre_upload_size_check,
 )
 
-from .bases import LocalDirectoryAsset
+from .bases import LocalDirectoryAsset, _add_data_standard
 from ..validate._types import (
     ORIGIN_VALIDATION_DANDI_ZARR,
     MissingFileContent,
@@ -70,20 +73,9 @@ from ..validate._types import (
 
 lgr = get_logger()
 
-
-class _Zarr3Metadata(BaseModel):
-    """
-    Metadata for Zarr format V3 stored in the zarr.json file
-
-    Note
-    ----
-        This will not be needed once the upgrade to zarr-python 3.x is done and
-        should be removed.
-    """
-
-    node_type: str
-
-    model_config = ConfigDict(strict=True)
+#: The Python version that NWB files stored as Zarr need: hdmf-zarr 0.14, the
+#: first release on zarr-python 3, requires it (dandi-cli#1920)
+NWB_ZARR_MIN_PYTHON = (3, 12)
 
 
 def get_zarr_format_version(path: Path) -> Optional[str]:
@@ -127,9 +119,9 @@ def get_zarr_format_version(path: Path) -> Optional[str]:
     return None
 
 
-def _ts_validate_zarr3(path: Path, devel_debug: bool = False) -> list[ValidationResult]:
+def _validate_zarr3(path: Path, devel_debug: bool = False) -> list[ValidationResult]:
     """
-    Validate a Zarr format V3 LocalStore with the tensorstore package
+    Validate a Zarr format V3 LocalStore with zarr-metadata and zarr-python
 
     Parameters
     ----------
@@ -151,13 +143,18 @@ def _ts_validate_zarr3(path: Path, devel_debug: bool = False) -> list[Validation
 
     Note
     ----
-        Since tensorstore does not support the concept of a Zarr group, this function
-        validates a Zarr format V3 LocalStore by opening all the contained arrays with
-        tensorstore individually.
-
-        This function will no longer be needed once the upgrade to zarr-python 3.x is
-        done and should be removed.
+        zarr-python can partially open a malformed Zarr format V3 store (e.g. valid
+        root metadata, bad child metadata), so this function validates a Zarr format
+        V3 LocalStore by opening all the contained arrays individually.
     """
+
+    # zarr-metadata is an optional dependency (the `zarr` extra)
+    import zarr_metadata
+    from zarr_metadata.model import (
+        ZarrV3ArrayMetadataReading,
+        read_repaired_node_metadata_v3,
+    )
+    from zarr_metadata.problems import MetadataValidationError
 
     if not path.is_dir():
         raise ValueError(f"Path {path} is not a directory")
@@ -190,10 +187,9 @@ def _ts_validate_zarr3(path: Path, devel_debug: bool = False) -> list[Validation
     for root, dirs, files in os.walk(path):
         if meta_fname in files:
             meta_path = Path(root) / meta_fname
-            meta_text = meta_path.read_text()
             try:
-                meta = _Zarr3Metadata.model_validate_json(meta_text)
-            except ValidationError as e:
+                meta = json.loads(meta_path.read_text())
+            except (OSError, ValueError) as e:
                 if devel_debug:
                     raise
                 results.append(
@@ -213,20 +209,42 @@ def _ts_validate_zarr3(path: Path, devel_debug: bool = False) -> list[Validation
                         path=meta_path,
                     )
                 )
-            else:
-                # Check if the directory is a Zarr array
-                if meta.node_type == "array":
-                    results.extend(_ts_validate_zarr3_array(Path(root), devel_debug))
-                    dirs.clear()  # Skip subdirectories
+                continue
+            # Known writer bugs, such as the `"consolidated_metadata": null`
+            # that zarr-python wrote before 3.1.4, are repaired, not reported
+            reading = read_repaired_node_metadata_v3(meta).reading
+            if reading.problems and devel_debug:
+                raise MetadataValidationError(reading.problems)
+            for problem in reading.problems:
+                results.append(
+                    ValidationResult(
+                        id="zarr.invalid_zarr_json",
+                        origin=Origin(
+                            type=OriginType.VALIDATION,
+                            validator=Validator.zarr_metadata,
+                            validator_version=zarr_metadata.__version__,
+                            standard=Standard.ZARR,
+                            standard_version="3",
+                        ),
+                        scope=Scope.FILE,
+                        severity=Severity.ERROR,
+                        message=f"Invalid zarr.json file: {problem}",
+                        path=meta_path,
+                    )
+                )
+            # Check if the directory is a Zarr array
+            if isinstance(reading, ZarrV3ArrayMetadataReading):
+                results.extend(_validate_zarr3_array(Path(root), devel_debug))
+                dirs.clear()  # Skip subdirectories
 
     return results
 
 
-def _ts_validate_zarr3_array(
+def _validate_zarr3_array(
     path: Path, devel_debug: bool = False
 ) -> list[ValidationResult]:
     """
-    Validate a Zarr format V3 array in a LocalStore with the tensorstore package
+    Validate a Zarr format V3 array in a LocalStore with zarr-python
 
     Parameters
     ----------
@@ -239,41 +257,31 @@ def _ts_validate_zarr3_array(
     -------
     list[ValidationResult]
         A list of validation results representing validation errors encountered
-
-    Note
-    ----
-        This function will no longer be needed once the upgrade to zarr-python 3.x is
-        done and should be removed.
     """
     # Avoid heavy import by importing within function
-    from importlib.metadata import version
-
-    import tensorstore as ts  # type: ignore[import]
+    import zarr
 
     results: list[ValidationResult] = []
 
-    # TensorStore spec describing where and how to read the Zarr array
-    spec = {"driver": "zarr3", "kvstore": {"driver": "file", "path": str(path)}}
-
     try:
-        ts.open(spec, read=True, write=False).result()
+        zarr.open_array(path, mode="r", zarr_format=3)
     except Exception as e:
         if devel_debug:
             raise
         results.append(
             ValidationResult(
-                id="zarr.tensorstore_cannot_open",
+                id="zarr.cannot_open",
                 origin=Origin(
                     type=OriginType.INTERNAL,
-                    validator=Validator.tensorstore,
-                    validator_version=version("tensorstore"),
+                    validator=Validator.zarr,
+                    validator_version=zarr.__version__,
                     standard=Standard.ZARR,
                     standard_version="3",
                 ),
                 scope=Scope.FILE,
                 origin_result=e,
                 severity=Severity.ERROR,
-                message="Error opening Zarr array with tensorstore",
+                message="Error opening Zarr array",
                 path=path,
             )
         )
@@ -281,23 +289,169 @@ def _ts_validate_zarr3_array(
     return results
 
 
-def _is_empty_group(group: Any) -> bool:
+def _validate_zarr2(path: Path, devel_debug: bool = False) -> list[ValidationResult]:
     """
-    Return whether a `zarr.Group` has no child arrays or groups.
+    Validate the metadata of a Zarr format V2 store with zarr-metadata
 
-    In zarr-python 2.x ``bool(group)`` / ``len(group)`` is a cheap check, but in
-    zarr-python 3.x both eagerly iterate the group's members, which raises if
-    the underlying directory contains non-Zarr files (e.g. an arbitrary
-    ``a/b/c/...`` tree) or arrays with metadata that the new library can't
-    parse (e.g. legacy ``>u1`` dtypes). Treat any such failure as "not empty"
-    — there is *some* content there, even if it's not a valid Zarr member —
-    so we don't spuriously report ``dandi_zarr.empty_group``.
+    Parameters
+    ----------
+    path : The path to the Zarr format V2 store in the filesystem
+    devel_debug : bool
+        If True, re-raise an exception instead of returning it packaged in a
+        `ValidationResult` object
+
+    Returns
+    -------
+    list[ValidationResult]
+        A list of validation results representing validation errors encountered
     """
+    # zarr-metadata is an optional dependency (the `zarr` extra)
+    from zarr_metadata.model import (
+        read_repaired_consolidated_metadata_v2,
+        read_repaired_node_metadata_v2,
+    )
+
+    results: list[ValidationResult] = []
+
+    for root, dirs, files in os.walk(path):
+        if Path(root) == path and ".zmetadata" in files:
+            # Readers such as hdmf-zarr open stores through it
+            zmetadata_path = path / ".zmetadata"
+            results.extend(
+                _validate_zarr2_metadata(
+                    lambda: json.loads(zmetadata_path.read_text()),
+                    read_repaired_consolidated_metadata_v2,
+                    zmetadata_path,
+                    "Zarr consolidated metadata",
+                    devel_debug,
+                )
+            )
+        node_files = [f for f in (".zarray", ".zgroup", ".zattrs") if f in files]
+        if ".zarray" not in node_files and ".zgroup" not in node_files:
+            continue
+        results.extend(
+            _validate_zarr2_metadata(
+                lambda: {
+                    f: json.loads((Path(root) / f).read_text()) for f in node_files
+                },
+                read_repaired_node_metadata_v2,
+                Path(root),
+                "Zarr metadata",
+                devel_debug,
+            )
+        )
+        if ".zarray" in node_files:
+            dirs.clear()  # Skip the chunks
+
+    return results
+
+
+def _validate_zarr2_metadata(
+    load: Callable[[], Any],
+    read: Callable[[Any], Any],
+    path: Path,
+    label: str,
+    devel_debug: bool = False,
+) -> list[ValidationResult]:
+    """
+    Validate Zarr format V2 metadata with zarr-metadata
+
+    Parameters
+    ----------
+    load : Loads the metadata from its JSON file or files
+    read : The zarr-metadata function that reads and repairs the metadata
+    path : The path reported in the validation results
+    label : What the metadata is, used in the messages of the validation results
+    devel_debug : bool
+        If True, re-raise an exception instead of returning it packaged in a
+        `ValidationResult` object
+
+    Returns
+    -------
+    list[ValidationResult]
+        A list of validation results representing validation errors encountered
+    """
+    # zarr-metadata is an optional dependency (the `zarr` extra)
+    import zarr_metadata
+    from zarr_metadata.problems import MetadataValidationError
+
     try:
-        return len(group) == 0
-    except Exception as exc:
-        lgr.debug("Could not determine emptiness of Zarr group %r: %s", group, exc)
+        meta = load()
+    except (OSError, ValueError) as e:
+        if devel_debug:
+            raise
+        return [
+            ValidationResult(
+                id="zarr.invalid_metadata",
+                origin=Origin(
+                    type=OriginType.VALIDATION,
+                    validator=Validator.dandi_zarr,
+                    validator_version=dandi_version,
+                    standard=Standard.ZARR,
+                    standard_version="2",
+                ),
+                scope=Scope.FILE,
+                origin_result=e,
+                severity=Severity.ERROR,
+                message=f"Invalid {label}",
+                path=path,
+            )
+        ]
+    # Known writer bugs are repaired, not reported
+    reading = read(meta).reading
+    if reading.problems and devel_debug:
+        raise MetadataValidationError(reading.problems)
+    return [
+        ValidationResult(
+            id="zarr.invalid_metadata",
+            origin=Origin(
+                type=OriginType.VALIDATION,
+                validator=Validator.zarr_metadata,
+                validator_version=zarr_metadata.__version__,
+                standard=Standard.ZARR,
+                standard_version="2",
+            ),
+            scope=Scope.FILE,
+            severity=Severity.ERROR,
+            message=f"Invalid {label}: {problem}",
+            path=path,
+        )
+        for problem in reading.problems
+    ]
+
+
+#: The files of a Zarr group's own metadata, which do not make it non-empty
+GROUP_METADATA_FILES = frozenset({".zgroup", ".zattrs", ".zmetadata", "zarr.json"})
+
+
+def _is_empty_group(root: LocalZarrEntry) -> bool:
+    """
+    Whether the Zarr group at ``root`` holds nothing to upload but its own
+    metadata.  Anything else is content, even if not a valid Zarr member.
+    """
+    # Not len(group), which skips (with a warning) members zarr does not recognize
+    return not any(
+        e.name not in GROUP_METADATA_FILES and (not e.is_dir() or _has_files(e))
+        for e in root.iterdir()
+    )
+
+
+def _has_files(directory: LocalZarrEntry) -> bool:
+    """Whether a directory in a Zarr file tree holds any file to upload"""
+    return any(not e.is_dir() or _has_files(e) for e in directory.iterdir())
+
+
+def _is_zarr_array_dir(path: Path) -> bool:
+    """Whether the directory ``path`` holds a Zarr (v2 or v3) array"""
+    if (path / ".zarray").is_file():
+        return True
+    try:
+        with (path / "zarr.json").open(encoding="utf-8") as fp:
+            metadata = json.load(fp)
+    except (OSError, ValueError):
+        # No (valid) Zarr v3 metadata, which validation reports otherwise
         return False
+    return isinstance(metadata, dict) and metadata.get("node_type") == "array"
 
 
 @dataclass
@@ -466,7 +620,17 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
         metadata = get_default_metadata(self.filepath, digest=digest)
         metadata.encodingFormat = ZARR_MIME_TYPE
         metadata.path = self.path
+        if self.is_ome:
+            _add_data_standard(metadata, StandardsType(**ome_ngff_standard))
         return metadata
+
+    @property
+    def is_nwb(self) -> bool:
+        return self.filepath.name.endswith(".nwb.zarr")
+
+    @property
+    def is_ome(self) -> bool:
+        return self.filepath.name.endswith(".ome.zarr")
 
     def get_validation_errors(
         self,
@@ -474,10 +638,90 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
         devel_debug: bool = False,
         missing_file_content: MissingFileContent | None = None,
     ) -> list[ValidationResult]:
-        # Avoid heavy import by importing within function:
-        import zarr
-
         errors: list[ValidationResult] = []
+        # The depth check needs neither zarr-python nor zarr-metadata
+        if self._is_too_deep():
+            msg = f"Zarr directory tree more than {MAX_ZARR_DEPTH} directories deep"
+            if devel_debug:
+                raise ValueError(msg)
+            errors.append(
+                ValidationResult(
+                    origin=ORIGIN_VALIDATION_DANDI_ZARR,
+                    severity=Severity.ERROR,
+                    id="dandi_zarr.tree_depth_exceeded",
+                    scope=Scope.FILE,
+                    path=self.filepath,
+                    message=msg,
+                )
+            )
+
+        if self.is_nwb and sys.version_info < NWB_ZARR_MIN_PYTHON:
+            errors.append(
+                ValidationResult(
+                    origin=ORIGIN_VALIDATION_DANDI_ZARR,
+                    severity=Severity.WARNING,
+                    id="dandi_zarr.nwb_zarr_python_version",
+                    scope=Scope.FILE,
+                    path=self.filepath,
+                    message=(
+                        "NWB files stored as Zarr need Python "
+                        f"{'.'.join(map(str, NWB_ZARR_MIN_PYTHON))} or newer and a "
+                        "newer dandi-cli to be validated as NWB. On Python "
+                        f"{sys.version_info.major}.{sys.version_info.minor} "
+                        "this file is validated only as a Zarr store."
+                    ),
+                )
+            )
+
+        # zarr-python and zarr-metadata are optional dependencies (the `zarr`
+        # extra), and only zarr-python 3.x can read Zarr format V3.
+        zarr_version: str | None
+        try:
+            # Avoid heavy import by importing within function:
+            import zarr
+        except ImportError:
+            zarr_version = None
+        else:
+            zarr_version = zarr.__version__
+        if (
+            zarr_version is None
+            or Version(zarr_version).major < 3
+            or find_spec("zarr_metadata") is None
+        ):
+            found = (
+                "it is not installed"
+                if zarr_version is None
+                else f"found {zarr_version}"
+            )
+            message = (
+                f"Validating Zarr assets requires zarr-python 3.x ({found}) "
+                "and zarr-metadata. Install them with "
+                "`pip install 'dandi[zarr]'`."
+            )
+            if zarr_version is not None and Version(zarr_version).major < 3:
+                # Most likely kept by hdmf-zarr before 0.14, which requires zarr < 3
+                message += (
+                    " Zarr format 2 data is still supported. Installing them "
+                    "replaces zarr-python 2, so if another package in this "
+                    "environment needs it, such as hdmf-zarr before 0.14, validate "
+                    "and upload from a separate environment."
+                )
+            errors.append(
+                ValidationResult(
+                    origin=ORIGIN_VALIDATION_DANDI_ZARR,
+                    severity=Severity.ERROR,
+                    id="dandi_zarr.zarr_python_required",
+                    scope=Scope.FILE,
+                    path=self.filepath,
+                    message=message,
+                )
+            )
+            return errors + super().get_validation_errors(
+                schema_version=schema_version,
+                devel_debug=devel_debug,
+                missing_file_content=missing_file_content,
+            )
+
         origin_internal_zarr: Origin = Origin(
             type=OriginType.INTERNAL,
             validator=Validator.zarr,
@@ -485,20 +729,23 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
             standard=Standard.ZARR,
         )
 
-        # Zarr V3 stores are validated by `_ts_validate_zarr3` regardless of
-        # zarr-python version. With zarr-python 2.x, `zarr.open()` cannot
-        # handle V3 at all (raises `PathNotFoundError`); with zarr-python 3.x
-        # it can sometimes partially open malformed V3 stores (e.g. valid
-        # root metadata, bad child metadata), which would cause us to miss
-        # the `_ts_validate_zarr3` path. Detecting the format up front keeps
-        # the validation behaviour consistent across versions.
+        # Zarr V3 stores are validated by `_validate_zarr3`, which opens every
+        # array individually: `zarr.open()` can sometimes partially open
+        # malformed V3 stores (e.g. valid root metadata, bad child metadata),
+        # which would cause us to miss errors.
         format_version = get_zarr_format_version(self.filepath)
         if format_version == "3":
-            errors.extend(_ts_validate_zarr3(self.filepath, devel_debug))
+            errors.extend(_validate_zarr3(self.filepath, devel_debug))
             data = None
         else:
+            if format_version == "2":
+                errors.extend(_validate_zarr2(self.filepath, devel_debug))
             try:
-                data = zarr.open(str(self.filepath), mode="r")
+                # Consolidated metadata is skipped because zarr-python 3.x
+                # cannot parse some V2 array metadata written by zarr-python
+                # 2.x, such as object arrays with a fill value of 0 or the
+                # `json2` codec, both found in NWB files written by hdmf-zarr.
+                data = zarr.open(str(self.filepath), mode="r", use_consolidated=False)
             except Exception as e:
                 if devel_debug:
                     raise
@@ -519,7 +766,7 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
                     )
                 )
                 data = None
-            if isinstance(data, zarr.Group) and _is_empty_group(data):
+            if isinstance(data, zarr.Group) and _is_empty_group(self.filetree):
                 errors.append(
                     ValidationResult(
                         origin=ORIGIN_VALIDATION_DANDI_ZARR,
@@ -530,20 +777,6 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
                         message="Zarr group is empty.",
                     )
                 )
-        if self._is_too_deep():
-            msg = f"Zarr directory tree more than {MAX_ZARR_DEPTH} directories deep"
-            if devel_debug:
-                raise ValueError(msg)
-            errors.append(
-                ValidationResult(
-                    origin=ORIGIN_VALIDATION_DANDI_ZARR,
-                    severity=Severity.ERROR,
-                    id="dandi_zarr.tree_depth_exceeded",
-                    scope=Scope.FILE,
-                    path=self.filepath,
-                    message=msg,
-                )
-            )
         return errors + super().get_validation_errors(
             schema_version=schema_version,
             devel_debug=devel_debug,
@@ -551,9 +784,33 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
         )
 
     def _is_too_deep(self) -> bool:
-        for e in self.iterfiles():
-            if len(e.parts) >= MAX_ZARR_DEPTH + 1:
+        """
+        Whether a file in the Zarr is more than `MAX_ZARR_DEPTH` directories
+        deep, counting all chunks of an array as files directly in its
+        directory
+
+        The chunk keys of an array span as many directories as it has
+        dimensions (plus one, ``c``) with Zarr v3's default encoding (e.g.
+        ``data/c/1/0``), or with ``"/"`` as dimension separator in Zarr v2,
+        and so do not tell how deep the Zarr hierarchy is.  Hence the depth of
+        an array's chunks is not counted, and arrays are not even listed
+        (which spares listing their chunks).
+        """
+        dirs = [self.filetree]
+        while dirs:
+            d = dirs.pop()
+            # A file in d has len(d.parts) + 1 parts
+            too_deep = len(d.parts) >= MAX_ZARR_DEPTH
+            if _is_zarr_array_dir(d.filepath):
+                # Holds its metadata file, and its chunks count as files in it
+                if too_deep:
+                    return True
+                continue
+            entries = list(d.iterdir())
+            subdirs = [e for e in entries if e.is_dir()]
+            if too_deep and len(subdirs) < len(entries):
                 return True
+            dirs.extend(subdirs)
         return False
 
     def iter_upload(
@@ -586,7 +843,8 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
             `RemoteAsset`.  If the local Zarr is bit-identical to the remote
             (nothing to upload or delete), the terminal status is instead
             ``"skipped"`` with a ``"message"`` of ``"identical"`` and the same
-            ``"asset"`` key.
+            ``"asset"`` key.  If the server deferred ingestion, the terminal
+            ``"message"`` says so.
         """
         asset_path = metadata.setdefault("path", self.path)
         set_asset_schema_key(metadata)
@@ -659,6 +917,52 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
         mismatched = True
         first_run = True
         unchanged = False
+        # Until when the server deferred ingesting the Zarr, if it did
+        deferred_until: str | None = None
+        # Whether the server had yet to ingest a Zarr with nothing to upload
+        ingestion_pending = False
+
+        def ingest(finalize: bool) -> Generator[dict, None, bool]:
+            """
+            Wait for the server to ingest the Zarr, after finalizing it if
+            ``finalize`` is true, and verify its checksum against the local
+            one.  Returns whether they mismatch.
+            """
+            nonlocal deferred_until
+            lgr.debug("%s: Waiting for server to calculate Zarr checksum", asset_path)
+            yield {"status": "server calculating checksum"}
+            if finalize:
+                client.post(f"/zarr/{zarr_id}/finalize/")
+            r = a.wait_for_ingestion()
+            deferred_until = _zarr_ingestion_deferred_until(r)
+            if zarr_mode == "patch":
+                lgr.info(
+                    "%s: Skipping local checksum verification (patch mode)",
+                    asset_path,
+                )
+                return False
+            our_checksum = str(zcc.process())
+            if deferred_until is not None:
+                lgr.debug(
+                    "%s: Computing Zarr checksum from remote file listing", asset_path
+                )
+                remote_checksum = _remote_zarr_checksum(a)
+                source = "remote file listing"
+            else:
+                remote_checksum = r["checksum"]
+                source = "server"
+            if our_checksum == remote_checksum:
+                return False
+            lgr.info(
+                "%s: Asset checksum mismatch (local: %s; %s: %s); redoing upload",
+                asset_path,
+                our_checksum,
+                source,
+                remote_checksum,
+            )
+            yield {"status": "Checksum mismatch"}
+            return True
+
         while mismatched:
             zcc = ZarrChecksumTree()
             old_zarr_entries: dict[str, RemoteZarrEntry] = {
@@ -748,9 +1052,35 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
                     len(old_zarr_entries) if zarr_mode == "full" else 0
                 )
                 if n_add == 0 and n_modify == 0 and n_delete == 0:
-                    mismatched = False
-                    unchanged = True
-                    break
+                    zarr_info = client.get(f"/zarr/{zarr_id}/")
+                    status = zarr_info["status"]
+                    deferred_until = _zarr_ingestion_deferred_until(zarr_info)
+                    if status not in ("Complete", "Pending") and deferred_until is None:
+                        # An earlier upload was finalized, but the server has
+                        # not ingested the Zarr yet.  This run did not start
+                        # that ingestion and cannot restart it, so do not wait
+                        # for it: the task doing it may have been lost.
+                        lgr.warning(
+                            "%s: Remote Zarr matches local, but the server has"
+                            " not finished ingesting it (status: %s)",
+                            asset_path,
+                            status,
+                        )
+                        ingestion_pending = True
+                    if status != "Pending":
+                        mismatched = False
+                        unchanged = True
+                        break
+                    # The remote entries match, but an earlier upload ended
+                    # before finalizing the Zarr
+                    lgr.info(
+                        "%s: Remote Zarr matches local but was not finalized;"
+                        " finalizing",
+                        asset_path,
+                    )
+                    mismatched = yield from ingest(finalize=True)
+                    first_run = False
+                    continue
                 bytes_add = sum(e.size for e in to_upload.fresh_entries)
                 bytes_modify = sum(it.size for it in to_upload.digested_entries)
                 clauses = []
@@ -917,38 +1247,7 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
                         "file" if n_remote_only == 1 else "files",
                     )
             if changed:
-                lgr.debug(
-                    "%s: Waiting for server to calculate Zarr checksum", asset_path
-                )
-                yield {"status": "server calculating checksum"}
-                client.post(f"/zarr/{zarr_id}/finalize/")
-                while True:
-                    sleep(2)
-                    r = client.get(f"/zarr/{zarr_id}/")
-                    if r["status"] == "Complete":
-                        if zarr_mode == "patch":
-                            lgr.info(
-                                "%s: Skipping local checksum verification"
-                                " (patch mode)",
-                                asset_path,
-                            )
-                            mismatched = False
-                        else:
-                            our_checksum = str(zcc.process())
-                            server_checksum = r["checksum"]
-                            if our_checksum == server_checksum:
-                                mismatched = False
-                            else:
-                                mismatched = True
-                                lgr.info(
-                                    "%s: Asset checksum mismatch (local: %s;"
-                                    " server: %s); redoing upload",
-                                    asset_path,
-                                    our_checksum,
-                                    server_checksum,
-                                )
-                                yield {"status": "Checksum mismatch"}
-                        break
+                mismatched = yield from ingest(finalize=True)
             elif mismatched and not first_run:
                 lgr.error(
                     "%s: Previous upload loop resulted in checksum mismatch,"
@@ -967,12 +1266,40 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
             unchanged,
             first_run,
         )
+        if deferred_until is not None:
+            # The time is when the server retries at the earliest, and varies
+            # between runs, so it is logged rather than put in the status
+            # message, which the end-of-run summary aggregates
+            lgr.info(
+                "%s: Server deferred ingesting the Zarr, not before %s, as some"
+                " of its upload URLs could still change it; no action is"
+                " needed, the server ingests it on its own",
+                asset_path,
+                deferred_until,
+            )
+            deferral: str | None = "server ingestion deferred"
+        elif ingestion_pending:
+            deferral = "server ingestion pending"
+        else:
+            deferral = None
         if unchanged:
             lgr.info("%s: Zarr already matches remote; nothing to upload", asset_path)
-            yield {"status": "skipped", "message": "identical", "asset": a}
+            message = "identical" if deferral is None else f"identical; {deferral}"
+            yield {"status": "skipped", "message": message, "asset": a}
         else:
             lgr.info("%s: Asset successfully uploaded", asset_path)
-            yield {"status": "done", "asset": a}
+            done: dict[str, Any] = {"status": "done", "asset": a}
+            if deferral is not None:
+                done["message"] = deferral
+            yield done
+
+
+def _remote_zarr_checksum(asset: RemoteZarrAsset) -> str:
+    """Compute the DANDI Zarr checksum of a remote Zarr from its file listing."""
+    tree = ZarrChecksumTree()
+    for entry in asset.iterfiles():
+        tree.add_leaf(Path(str(entry)), entry.size, entry.digest.value)
+    return str(tree.process())
 
 
 def _handle_failed_items_and_raise(
