@@ -4,7 +4,7 @@ from importlib.metadata import version
 import json
 from operator import attrgetter
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
 import sys
@@ -25,6 +25,7 @@ from .. import get_logger
 from ..bids_validator_deno import _bids_version, bids_validate
 from ..consts import ZARR_MIME_TYPE, dandiset_metadata_file
 from ..dandiapi import AssetType, RemoteZarrAsset
+from ..dandiset import Dandiset
 from ..exceptions import NWBDirectoryError, UnknownAssetError
 from ..files import (
     BIDSDatasetDescriptionAsset,
@@ -1415,3 +1416,6 @@ def test_nwb_directory(tmp_path: Path, path: str) -> None:
         list(find_dandi_files(tmp_path, dandiset_path=tmp_path, allow_all=True))
     dfs = find_dandi_files(tmp_path, dandiset_path=tmp_path, on_nwb_directory="skip")
     assert [df.filepath for df in dfs] == []
+    assets = Dandiset(tmp_path).assets(on_nwb_directory="skip")
+    assert list(assets) == []
+    assert assets.nwb_directories == [PurePosixPath("foo.nwb")]

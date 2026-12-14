@@ -38,7 +38,12 @@ from .consts import (
 )
 from .dandiapi import DandiAPIClient, RemoteAsset
 from .dandiset import AssetView, Dandiset
-from .exceptions import NotFoundError, UploadError, UploadValidationError
+from .exceptions import (
+    NotFoundError,
+    NWBDirectoryError,
+    UploadError,
+    UploadValidationError,
+)
 from .files import (
     DandiFile,
     DandisetMetadataFile,
@@ -46,7 +51,6 @@ from .files import (
     LocalAsset,
     LocalDirectoryAsset,
     ZarrAsset,
-    find_dandi_files,
 )
 from .misctypes import Digest
 from .support import pyout as pyouts
@@ -89,17 +93,6 @@ def _partition_upload_assets(
             candidate = ancestor
         collapsed.add(candidate)
     return selected, sorted(collapsed)
-
-
-def _check_nwb_directories(
-    paths: Sequence[str | Path], dandiset_path: str | Path
-) -> None:
-    """Raise `NWBDirectoryError` for a directory named :file:`*.nwb` among or
-    under ``paths``"""
-    for p in map(Path, paths):
-        if p.is_dir():
-            for _ in find_dandi_files(p, dandiset_path=dandiset_path):
-                pass
 
 
 def _check_dandidownload_paths(dfile: DandiFile) -> None:
@@ -290,11 +283,12 @@ def upload(
         # BIDSDatasetDescriptionAsset instances for the Dandiset, which need to
         # remain alive until we're done working with all BIDS assets.
         assets = dandiset.assets(allow_all=True, on_nwb_directory="skip")
-        _check_nwb_directories(paths, dandiset.path)
+        roots = [PurePosixPath(Path(p).relative_to(dandiset.path)) for p in paths]
+        for d in assets.nwb_directories:
+            if any(r == d or r in d.parents for r in roots):
+                raise NWBDirectoryError(Path(dandiset.path, d))
         selected, omitted_paths = _partition_upload_assets(
-            assets,
-            [PurePosixPath(Path(p).relative_to(dandiset.path)) for p in paths],
-            allow_any_path,
+            assets, roots, allow_any_path
         )
 
         dandi_files: list[DandiFile] = []
