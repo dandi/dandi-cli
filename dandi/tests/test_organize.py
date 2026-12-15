@@ -142,10 +142,14 @@ def test_existing_labels_reused(tmp_path: Path) -> None:
         # new subject
         dict(path="5.nwb", subject_id="fly_227", session_id="day 1"),
     ]
-    for subject in ("fly-226", "5XFAD+-M1", "5XFAD--M1", "Fig6-0,83MHz"):
+    for row, subject in zip(
+        metadata, ("fly-226", "5XFAD+-M1", "5XFAD--M1", "Fig6-0,83MHz")
+    ):
         folder = tmp_path / f"sub-{subject}"
         folder.mkdir()
-        (folder / f"sub-{subject}_ses-day-1.nwb").touch()
+        recording = folder / f"sub-{subject}_ses-day-1.nwb"
+        recording.touch()
+        row["path"] = str(recording)
     existing = get_existing_labels(tmp_path)
     paths = [
         m["dandi_path"]
@@ -228,14 +232,15 @@ def test_incremental_session_scope(tmp_path: Path) -> None:
 
 
 @pytest.mark.ai_generated
+@pytest.mark.parametrize("label", ["A-B", "A+B"])
 def test_repeated_recordings_need_complete_evidence(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, label: str
 ) -> None:
-    folder = tmp_path / "sub-A+B"
+    folder = tmp_path / f"sub-{label}"
     folder.mkdir()
     rows = []
     for session in ("1", "2", "3"):
-        path = folder / f"sub-A+B_ses-{session}.nwb"
+        path = folder / f"sub-{label}_ses-{session}.nwb"
         if session != "3":
             path.touch()
         rows.append(dict(path=str(path), subject_id="A_B", session_id=session))
@@ -249,7 +254,7 @@ def test_repeated_recordings_need_complete_evidence(
     with pytest.raises(OrganizeImpossibleError, match="Cannot verify"):
         create_unique_filenames_from_metadata(rows[1:], existing_labels=labels)
     result = create_unique_filenames_from_metadata(rows, existing_labels=labels)
-    assert [Path(r["dandi_path"]).parent.name for r in result] == ["sub-A+B"] * 3
+    assert [Path(r["dandi_path"]).parent.name for r in result] == [f"sub-{label}"] * 3
     rows[0]["subject_id"] = "A-B"
     with pytest.raises(OrganizeImpossibleError, match="subject_id"):
         create_unique_filenames_from_metadata(rows, existing_labels=labels)

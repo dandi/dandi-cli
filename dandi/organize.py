@@ -184,6 +184,8 @@ def create_unique_filenames_from_metadata(
       returned by `get_existing_labels`.  An existing label produced from the
       same value by an older version of dandi-cli is used instead of a new one,
       so that files of the same subject (session, ...) keep sharing it.
+      Reusing a subject label containing punctuation or spaces requires
+      matching input metadata for every local recording with that label.
 
     Returns
     -------
@@ -623,8 +625,8 @@ def _assign_labels(metadata: list[dict], existing_labels: _ExistingLabels) -> No
         for e in recordings:
             existing_by_key[key][_sanitize_label(e)].add(e)
 
-    # A plus can represent punctuation or a literal plus. Only reuse that
-    # spelling if every local recording using it has matching input metadata.
+    # Both the older "-" substitution and the new "+" substitution lose
+    # information. Compare original IDs before replacing them with labels.
     by_path = (
         {Path(r["path"]).absolute(): r.copy() for r in metadata}
         if existing_labels
@@ -636,20 +638,10 @@ def _assign_labels(metadata: list[dict], existing_labels: _ExistingLabels) -> No
         entity, subject = key
         label = _sanitize_label(value)
         existing = existing_labels.get(key, {})
-        if label in existing:
-            if "+" in label and field in _COLLISION_CHECKED_FIELDS:
-                paths = existing[label]
-                if not paths or any(
-                    by_path.get(path, {}).get(field) != value for path in paths
-                ):
-                    raise OrganizeImpossibleError(
-                        f"Cannot verify {field} {value!r} for {entity}-{label}. "
-                        "Include metadata for all existing recordings using this "
-                        "label or choose a distinct identifier."
-                    )
-            return label
         legacy = _legacy_sanitize_label(value)
-        if legacy in existing:
+        if label in existing:
+            chosen = label
+        elif legacy in existing:
             chosen = legacy
         elif matching := existing_by_key.get(key, {}).get(label, set()):
             # Earlier releases kept commas and spaces. Other punctuation
@@ -667,6 +659,24 @@ def _assign_labels(metadata: list[dict], existing_labels: _ExistingLabels) -> No
             else:
                 return label
         else:
+            return label
+        # Older labels can contain hyphens, commas or spaces. A match after
+        # substitution alone cannot establish which subject owns the folder.
+        if chosen == label:
+            needs_evidence = "+" in label and field in _COLLISION_CHECKED_FIELDS
+        else:
+            needs_evidence = field == "subject_id"
+        if needs_evidence:
+            paths = existing[chosen]
+            if not paths or any(
+                by_path.get(path, {}).get(field) != value for path in paths
+            ):
+                raise OrganizeImpossibleError(
+                    f"Cannot verify {field} {value!r} for {entity}-{chosen}. "
+                    "Include metadata for all existing recordings using this label "
+                    "or choose a distinct identifier."
+                )
+        if chosen == label:
             return label
         lgr.debug(
             "Using existing label %s-%s for %r instead of %s",
