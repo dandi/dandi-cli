@@ -66,6 +66,12 @@ from ..organize import CopyMode, FileOperationMode, OrganizeInvalid
 )
 @click.argument("paths", nargs=-1, type=click.Path(exists=True))
 @click.option("-J", "--jobs", type=int, help="Number of jobs during organization")
+@click.option(
+    "--archive-lookup",
+    is_flag=True,
+    help="Send paths of unavailable SHA-256 git-annex recordings to the public "
+    "DANDI draft API to verify ambiguous labels against matching asset metadata.",
+)
 @devel_debug_option()
 @map_to_click_exceptions
 def organize(
@@ -77,6 +83,7 @@ def organize(
     media_files_mode: CopyMode | None,
     update_external_file_paths: bool,
     jobs: int | None,
+    archive_lookup: bool = False,
     devel_debug: bool = False,
 ) -> None:
     """(Re)organize NWB files according to their metadata.
@@ -117,9 +124,10 @@ def organize(
     distinct subject IDs, or distinct session (tissue sample, slice, cell) IDs
     of a subject, would get the same label or labels differing only in case.
 
-    Reusing a BIDS identifier label containing "+" requires matching
-    metadata for all local recordings that use it. Files absent from a
-    partial checkout cannot be checked.
+    Reusing an ambiguous subject label requires matching metadata for all
+    recordings using it. The command checks cached or local NWB metadata
+    as needed. Use --archive-lookup to check dropped SHA-256 annex files.
+    Files missing entirely from a partial checkout cannot be checked.
 
     You can visit https://dandiarchive.org for a growing collection of
     (re)organized dandisets.
@@ -136,4 +144,5 @@ def organize(
         media_files_mode=media_files_mode,
         required_fields=required_fields,
         jobs=jobs,
+        archive_lookup=archive_lookup,
     )

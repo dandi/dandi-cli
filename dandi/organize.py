@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import binascii
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from copy import deepcopy
 from enum import StrEnum
 from functools import cache
@@ -170,6 +170,7 @@ def create_unique_filenames_from_metadata(
     metadata: list[dict],
     required_fields: Sequence[str] | None = None,
     existing_labels: _ExistingLabels | None = None,
+    lookup: Callable[[Path], dict] | None = None,
 ) -> list[dict]:
     """Create unique filenames given metadata
 
@@ -185,7 +186,9 @@ def create_unique_filenames_from_metadata(
       same value by an older version of dandi-cli is used instead of a new one,
       so that files of the same subject (session, ...) keep sharing it.
       Reusing a subject label containing punctuation or spaces requires
-      matching input metadata for every local recording with that label.
+      matching metadata for every local recording with that label.
+    lookup: callable, optional
+      Read original metadata for a recording omitted from the input.
 
     Returns
     -------
@@ -235,7 +238,7 @@ def create_unique_filenames_from_metadata(
 
     # Values of fields like subject_id become BIDS labels, also since those are
     # used in dandi_path
-    _assign_labels(metadata, existing_labels or {})
+    _assign_labels(metadata, existing_labels or {}, lookup)
 
     for r in metadata:
         # extract File name extension and place them into the records
@@ -602,7 +605,65 @@ def _get_entities(filename: str) -> dict[str, str]:
     return entities
 
 
-def _assign_labels(metadata: list[dict], existing_labels: _ExistingLabels) -> None:
+def _archive_identity(root: Path, path: Path) -> dict:
+    """Look up a dropped annex object only when its key identifies the content."""
+    import requests
+
+    from .consts import known_instances
+
+    if not path.is_symlink():
+        return {}
+    target = path.resolve()
+    objects = root / ".git" / "annex" / "objects"
+    if (
+        not target.is_relative_to(objects.resolve())
+        or target.parent.name != target.name
+    ):
+        return {}
+    key = re.fullmatch(r"SHA256E?-s[0-9]+--([0-9a-f]{64})(?:[.].*)?", target.name)
+    if not key:
+        return {}
+    identifier = Dandiset(root).identifier
+    if not re.fullmatch(r"[0-9]{6}", identifier):
+        return {}
+    relative = path.relative_to(root).as_posix()
+    api = known_instances["dandi"].api
+    response = requests.get(
+        f"{api}/dandisets/{identifier}/versions/draft/assets/",
+        params={"path": relative, "metadata": "true"},
+        timeout=10,
+        allow_redirects=False,
+    )
+    response.raise_for_status()
+    page = response.json()
+    if response.status_code != 200 or page["next"] is not None:
+        return {}
+    matches = [r for r in page["results"] if r["path"] == relative]
+    if len(matches) != 1:
+        return {}
+    md = matches[0]["metadata"]
+    if md["path"] != relative or md["digest"]["dandi:sha2-256"] != key[1]:
+        return {}
+    result = {}
+    for field, relation, kind in (
+        ("subject_id", "wasAttributedTo", "Participant"),
+        ("session_id", "wasGeneratedBy", "Session"),
+    ):
+        ids = [
+            r.get("identifier")
+            for r in md.get(relation, [])
+            if r.get("schemaKey") == kind
+        ]
+        if len(ids) == 1 and isinstance(ids[0], str) and ids[0].strip():
+            result[field] = ids[0]
+    return result
+
+
+def _assign_labels(
+    metadata: list[dict],
+    existing_labels: _ExistingLabels,
+    lookup: Callable[[Path], dict] | None = None,
+) -> None:
     """Replace the values of the `LABEL_FIELDS` in the records with BIDS labels
 
     A value gets the label made by `_sanitize_label`, unless an older version
@@ -632,6 +693,11 @@ def _assign_labels(metadata: list[dict], existing_labels: _ExistingLabels) -> No
         if existing_labels
         else {}
     )
+
+    def original(path: Path) -> dict:
+        if path not in by_path and lookup is not None:
+            by_path[path] = lookup(path)
+        return by_path.get(path, {})
 
     @cache
     def choose(value: str, field: str, key: _LabelScope) -> str:
@@ -668,9 +734,7 @@ def _assign_labels(metadata: list[dict], existing_labels: _ExistingLabels) -> No
             needs_evidence = field == "subject_id"
         if needs_evidence:
             paths = existing[chosen]
-            if not paths or any(
-                by_path.get(path, {}).get(field) != value for path in paths
-            ):
+            if not paths or any(original(path).get(field) != value for path in paths):
                 raise OrganizeImpossibleError(
                     f"Cannot verify {field} {value!r} for {entity}-{chosen}. "
                     "Include metadata for all existing recordings using this label "
@@ -1056,6 +1120,7 @@ def organize(
     media_files_mode: CopyMode | None = None,
     required_fields: Sequence[str] | None = None,
     jobs: int | None = None,
+    archive_lookup: bool = False,
 ) -> None:
     in_place = False  # If we deduce that we are organizing in-place
     jobs = jobs or -1
@@ -1114,8 +1179,7 @@ def organize(
         except Exception as exc:
             lgr.debug("Failed to find dandiset at %s: %s", dandiset_path, exc)
             raise ValueError(
-                f"No dandiset was found at {dandiset_path}, and no "
-                f"paths were provided"
+                f"No dandiset was found at {dandiset_path}, and no paths were provided"
             )
         if files_mode not in (FileOperationMode.DRY, FileOperationMode.MOVE):
             raise ValueError(
@@ -1224,10 +1288,25 @@ def organize(
     if files_mode is FileOperationMode.AUTO:
         files_mode = detect_link_type(link_test_file, dandiset_path)
 
+    root = Path(dandiset_path).absolute()
+
+    def lookup(path: Path) -> dict:
+        from .metadata.nwb import get_metadata
+
+        try:
+            if path.is_file():
+                return get_metadata(path)
+            if archive_lookup:
+                return _archive_identity(root, path)
+        except Exception as exc:
+            lgr.warning("Cannot read identity metadata for %s: %s", path, exc)
+        return {}
+
     metadata = create_unique_filenames_from_metadata(
         metadata,
         required_fields=required_fields,
         existing_labels=get_existing_labels(dandiset_path),
+        lookup=lookup,
     )
 
     # update metadata with external_file information:
