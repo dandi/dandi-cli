@@ -359,3 +359,51 @@ def test_export_derives_session_from_current_time(
     supplied.write_text(json.dumps(row))
     _run(root, "copy", supplied)
     assert (root / "sub-A+B/sub-A+B_ses-20170415T120000.nwb").is_file()
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("session", [None, "day_1", "other"])
+def test_incremental_session_uses_verified_ids_with_partial_draft(
+    recording: Path,
+    simple1_nwb_metadata: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    session: str | None,
+) -> None:
+    root = recording.parent
+    (root / "dandiset.yaml").write_text("identifier: DANDI:000001\n")
+    (root / "sub-A+B").mkdir()
+    rel = "sub-A+B/sub-A+B.nwb"
+    digest = hashlib.sha256(recording.read_bytes()).hexdigest()
+    key = f"SHA256-s{recording.stat().st_size}--{digest}"
+    target = _locked_link(recording, key)
+    prior = recording.rename(root / rel)
+    nwb.get_metadata(prior)
+    target.unlink()
+    data = dict(
+        path=rel,
+        digest={"dandi:sha2-256": digest},
+        wasAttributedTo=[dict(schemaKey="Participant", identifier="A_B")],
+        wasGeneratedBy=[dict(schemaKey="Session", identifier=session)]
+        if session
+        else [],
+    )
+    monkeypatch.setattr("dandi.organize.draft_recordings", lambda *_: [(rel, data)])
+    source = root / "new.nwb"
+    make_nwb_file(
+        source,
+        subject=Subject(subject_id="A_B"),
+        **dict[str, Any](simple1_nwb_metadata, session_id="day_2"),
+    )
+    result = CliRunner().invoke(
+        organize, ["-d", str(root), "-f", "copy", "--archive-lookup", str(source)]
+    )
+    destination = prior.parent / "sub-A+B_ses-day+2.nwb"
+    assert prior.is_symlink()
+    if session == "other":
+        message = result.output + str(result.exception)
+        assert result.exit_code == 1 and not destination.exists()
+        assert "Conflicting session IDs" in message
+        assert "day_1" in message and "other" in message and str(prior) in message
+    else:
+        assert result.exit_code == 0, (result.output, result.exception)
+        assert destination.read_bytes() == source.read_bytes()

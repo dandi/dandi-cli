@@ -1156,8 +1156,6 @@ def _distinguish_existing_sessions(
     for row in metadata:
         incoming = originals[row["path"]]
         session = incoming.get("session_id")
-        if not isinstance(session, str) or not session.strip():
-            continue
         if "ses" in _get_entities(row["dandi_filename"]):
             continue
         target = root / row["dandi_path"]
@@ -1169,18 +1167,40 @@ def _distinguish_existing_sessions(
         # A warning about questionable evidence must not justify selecting
         # a new path. Require one explicit, distinct earlier session.
         evidence = [md for md in (lookup(target), archive.get(target)) if md]
-        if not evidence or any(
-            md.get("subject_id") != incoming["subject_id"] for md in evidence
-        ):
+        subjects = {
+            owner
+            for md in evidence
+            if isinstance(owner := md.get("subject_id"), str) and owner.strip()
+        }
+        if subjects != {incoming["subject_id"]}:
             continue
-        prior = evidence[0].get("session_id")
-        if (
-            not isinstance(prior, str)
-            or not prior.strip()
-            or any(md.get("session_id") != prior for md in evidence)
-            or _sanitize_label(prior).lower() == _sanitize_label(session).lower()
-        ):
-            continue
+        # Missing fields in a second source do not invalidate a verified ID.
+        sessions = {
+            value
+            for md in evidence
+            if isinstance(value := md.get("session_id"), str) and value.strip()
+        }
+        if len(sessions) > 1:
+            raise OrganizeImpossibleError(
+                f"Conflicting session IDs at occupied path {target}. "
+                f"Local and public draft metadata give {sorted(sessions)!r}. "
+                "Restore the earlier recording and verify the draft metadata."
+            )
+        if not sessions or not isinstance(session, str) or not session.strip():
+            missing = target if not sessions else row["path"]
+            raise OrganizeImpossibleError(
+                f"Insufficient evidence to distinguish sessions at occupied path {target}. "
+                f"Check the missing session_id in {missing} or use --required-field "
+                "to include a distinguishing field."
+            )
+        (prior,) = sessions
+        if _sanitize_label(prior).lower() == _sanitize_label(session).lower():
+            raise OrganizeImpossibleError(
+                f"Cannot distinguish sessions at occupied path {target}. "
+                f"The earlier ID {prior!r} and incoming ID {session!r} give the "
+                "same label ignoring case. Check for a duplicate recording or "
+                "use --required-field to include a distinguishing field."
+            )
         row.setdefault("_required_if_not_empty", []).append("session_id")
         changed = True
 
