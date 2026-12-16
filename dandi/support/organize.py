@@ -1,4 +1,4 @@
-"""Public draft evidence for ambiguous labels in organized NWB paths."""
+"""Public draft evidence for reused labels in organized NWB paths."""
 
 from __future__ import annotations
 

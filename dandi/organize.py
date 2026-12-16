@@ -196,9 +196,9 @@ def create_unique_filenames_from_metadata(
       returned by `get_existing_labels`.  An existing label produced from the
       same value by an older version of dandi-cli is used instead of a new one,
       so that files of the same subject (session, ...) keep sharing it.
-      For subject, session, tissue sample, slice and cell labels containing
-      punctuation or spaces, every recording using that label in the same
-      scope must have the same original identifier.
+      Check the original ID of every recording in the subject folder.
+      Also check session, tissue sample, slice and cell IDs when reusing
+      a label that could represent more than one spelling.
     lookup: callable, optional
       Read original metadata for a recording omitted from the input.
     identity_checks: sequence of triples
@@ -650,22 +650,8 @@ def _verify_supplied_ids(metadata: list[dict]) -> None:
                 )
 
 
-def _lookup_subjects(metadata: list[dict]) -> dict[str, set[str]]:
-    """Limit inventory checks to subjects with ambiguous identifiers."""
-    subjects: dict[str, set[str]] = defaultdict(set)
-    for record in metadata:
-        if any(
-            "+" in _sanitize_label(str(record[field]))
-            for field in NWB_ID_FIELDS
-            if not is_undefined(record.get(field))
-        ):
-            subject = str(record["subject_id"])
-            subjects[_sanitize_label(subject).lower()].add(subject)
-    return subjects
-
-
 def _include_draft_recordings(
-    root: Path, subjects: dict[str, set[str]], labels: _ExistingLabels
+    root: Path, subjects: set[str], labels: _ExistingLabels
 ) -> dict[Path, dict]:
     """Include missing draft paths in the same label checks as local recordings."""
     identifier = draft_identifier(root)
@@ -674,7 +660,7 @@ def _include_draft_recordings(
     folders: dict[str, set[str]] = defaultdict(set)
     for existing in labels.get(("sub", None), {}):
         folders[_sanitize_label(existing).lower()].add(existing)
-    for label in subjects:
+    for label in sorted(subjects):
         for relative, md in draft_recordings(identifier, label):
             # The Archive wildcard also matches slashes and arbitrary strings.
             # Keep only direct recordings in the requested subject scope.
@@ -779,7 +765,7 @@ def _assign_labels(
         return by_path.get(path, {})
 
     @cache
-    def choose(value: str, field: str, key: _LabelScope, owner: str) -> str:
+    def choose(value: str, field: str, key: _LabelScope) -> str:
         entity, subject = key
         label = _sanitize_label(value)
         existing = existing_labels.get(key, {})
@@ -805,23 +791,17 @@ def _assign_labels(
                 return label
         else:
             return label
-        # Check the BIDS spelling even when reusing an older label. A hyphen,
-        # comma or space in that label also becomes a "+" in the BIDS spelling.
-        if "+" in label and field in NWB_ID_FIELDS:
+        # Even a plain subject folder may contain a different participant.
+        # For other fields, compare originals when spelling loses information.
+        ambiguous = "+" in label
+        if field == "subject_id" or (ambiguous and field in NWB_ID_FIELDS):
             paths = existing[chosen]
-            if not paths:
-                checks.compare(
-                    None, {}, field, value, f"{entity}-{chosen}", "ambiguous"
-                )
+            target = f"{entity}-{chosen}"
+            context = "ambiguous" if ambiguous else "plain"
+            if ambiguous and not paths:
+                checks.compare(None, {}, field, value, target, context)
             for path in sorted(paths):
-                prior = original(path)
-                if field != "subject_id" and "+" not in _sanitize_label(owner):
-                    checks.compare(
-                        path, prior, "subject_id", owner, f"sub-{subject}", "plain"
-                    )
-                checks.compare(
-                    path, prior, field, value, f"{entity}-{chosen}", "ambiguous"
-                )
+                checks.compare(path, original(path), field, value, target, context)
         if chosen == label:
             return label
         lgr.debug(
@@ -838,7 +818,6 @@ def _assign_labels(
         lambda: defaultdict(set)
     )
     for r in metadata:
-        owner = str(r.get("subject_id"))
         # subject_id is the first one, so it is a label already when used below
         for field, entity in LABEL_FIELDS.items():
             value = r.get(field, None)
@@ -847,9 +826,9 @@ def _assign_labels(
             scope = None if field == "subject_id" else r.get("subject_id")
             key = (entity, scope)
             if isinstance(value, (list, tuple)):
-                r[field] = [choose(str(v), field, key, owner) for v in value]
+                r[field] = [choose(str(v), field, key) for v in value]
             else:
-                r[field] = choose(str(value), field, key, owner)
+                r[field] = choose(str(value), field, key)
                 if field in NWB_ID_FIELDS:
                     used[(field, scope)][r[field]].add(str(value))
 
@@ -1392,7 +1371,8 @@ def organize(
 
     labels = get_existing_labels(root)
     archive: dict[Path, dict] = {}
-    if subjects := _lookup_subjects(metadata):
+    subjects = {_sanitize_label(str(row["subject_id"])).lower() for row in metadata}
+    if subjects:
         for relative in tracked_nwb_paths(root):
             folder, _, name = relative.partition("/")
             subject = folder.removeprefix("sub-")

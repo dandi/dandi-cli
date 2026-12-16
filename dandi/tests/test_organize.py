@@ -240,7 +240,11 @@ def test_incremental_session_scope(tmp_path: Path) -> None:
         metadata = [dict(path="new.nwb", subject_id=subject, session_id="day1")]
         if subject == "X":
             with pytest.raises(OrganizeImpossibleError, match="session_id"):
-                create_unique_filenames_from_metadata(metadata, existing_labels=labels)
+                create_unique_filenames_from_metadata(
+                    metadata,
+                    existing_labels=labels,
+                    lookup=lambda path: {"subject_id": "X"},
+                )
         else:
             create_unique_filenames_from_metadata(metadata, existing_labels=labels)
 

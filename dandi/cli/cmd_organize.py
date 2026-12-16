@@ -76,7 +76,7 @@ from ..support.identity import (
     "--archive-lookup",
     is_flag=True,
     help="Send subject search patterns to the public DANDI draft API to check "
-    "ambiguous labels, including recordings missing from the destination. "
+    "each incoming subject, including recordings missing from the destination. "
     "Requires a DANDI draft ID in dandiset.yaml.",
 )
 @click.option(
@@ -146,9 +146,11 @@ def organize(
     distinct subject IDs, or distinct session (tissue sample, slice, cell) IDs
     of a subject, would get the same label or labels differing only in case.
 
-    An ambiguous subject, session, tissue sample, slice or cell label can
-    only be reused when the original IDs agree. For a JSON Lines metadata
-    export, the command checks these IDs against the current NWB files before
+    Before reusing a subject folder, the command checks the subject IDs
+    of the recordings already there, even for names like sub-Mouse7.
+    It also checks ambiguous session, tissue sample, slice and cell labels.
+    A conflicting ID or insufficient evidence stops the operation by default.
+    For a JSON Lines export, the command verifies IDs against current files before
     using them. It uses the local metadata cache and reads files on a miss.
     It caches original NWB metadata after copying, moving or hard-linking
     unchanged recordings.

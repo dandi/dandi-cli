@@ -126,3 +126,46 @@ def test_warning_does_not_enable_lookup_or_disable_other_checks(
     result = CliRunner().invoke(organize, [*args, str(incoming)])
     assert result.exit_code == 1
     assert "[ambiguous conflict]" in result.output + str(result.exception)
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "earlier,finding",
+    [
+        ("X", None),
+        ("Y", "conflict"),
+        (None, "unverified"),
+        (["X", "Y"], "unverified"),
+        (" ", "unverified"),
+    ],
+)
+def test_plain_subject_scope(tmp_path: Path, earlier: Any, finding: str | None) -> None:
+    for folder in ("sub-X", "sub-other"):
+        (tmp_path / folder).mkdir()
+    first = tmp_path / "sub-X/sub-X_ses-1.nwb"
+    other = tmp_path / "sub-X/sub-X_ses-2.nwb"
+    unrelated = tmp_path / "sub-other/ignore.nwb"
+    for path in (first, other, unrelated):
+        path.touch()
+    calls = []
+
+    def lookup(path: Path) -> dict:
+        calls.append(path)
+        return {"subject_id": "X" if path == first else earlier}
+
+    def plan() -> list[dict]:
+        return create_unique_filenames_from_metadata(
+            [dict(path=f"{n}.nwb", subject_id="X", session_id=str(n)) for n in (3, 4)],
+            existing_labels=get_existing_labels(tmp_path),
+            lookup=lookup,
+        )
+
+    if finding:
+        with pytest.raises(IdentityError) as exc:
+            plan()
+        assert exc.value.finding == finding
+        assert exc.value.path == other
+        assert exc.value.context == "plain"
+    else:
+        assert [row["subject_id"] for row in plan()] == ["X", "X"]
+    assert calls == [first, other]

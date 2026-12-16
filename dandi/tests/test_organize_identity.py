@@ -198,14 +198,14 @@ def test_organize_lookup(
         ],
     )
     assert "missing recordings" not in caplog.text
-    if case in {"disabled", "plain"}:
+    if case == "disabled":
         assert not calls
     else:
         assert calls == [
             (
                 "https://api.dandiarchive.org/api/dandisets/000001/versions/draft/assets/",
                 {
-                    "glob": "sub-a*b/*.nwb",
+                    "glob": "sub-ab/*.nwb" if case == "plain" else "sub-a*b/*.nwb",
                     "metadata": "true",
                     "page_size": "1000",
                     "order": "path",

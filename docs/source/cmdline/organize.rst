@@ -48,6 +48,11 @@ reports labels that are not BIDS labels (as a hint), and ``sub-``/``ses-``
 labels that do not correspond to the ``subject_id``/``session_id`` in the file
 (as a warning).
 
+Before reusing a subject folder, the organizer checks the original
+subject ID of every NWB file directly inside it. Even a plain label
+like ``sub-Mouse7`` can be misleading if a recording for ``Mouse8``
+was placed there. The organizer leaves earlier files in place.
+
 A label like ``sub-A+B`` could come from ``A+B``, ``A_B`` or ``A-B``.
 To reuse an ambiguous subject, session, tissue sample, slice or cell label,
 the original IDs must agree across the recordings that use it.
@@ -117,6 +122,7 @@ paths, even on a cache hit.
 
 Use a complete local copy when adding recordings.
 The command checks for missing paths in the local Git index when available.
+If the index cannot be read, repair the checkout before continuing.
 Use :option:`--archive-lookup` to check the public draft for missing recordings.
 
 You can visit https://dandiarchive.org for a growing collection of
@@ -146,8 +152,9 @@ Options
 
 .. option:: --archive-lookup
 
-    Send subject search patterns for ambiguous labels to the public DANDI
-    draft API. The destination needs a draft identifier in :file:`dandiset.yaml`.
+    Send one search per distinct incoming subject label to the public
+    DANDI draft API, with additional requests for later pages.
+    The destination needs a draft identifier in :file:`dandiset.yaml`.
     A matching SHA-256 key can identify dropped git-annex content.
     A recording absent from both the checkout and the draft may go undetected.
 
