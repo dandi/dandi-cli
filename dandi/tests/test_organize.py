@@ -1038,3 +1038,43 @@ def test_organize_reports_metadata_exception_reason(
     assert matching, f"reason not reported in warnings: {warnings}"
     assert str(simple2_nwb) in matching[0]
     assert "dandi --log-level DEBUG organize" in matching[0]
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "field,entity",
+    [
+        ("session_id", "ses"),
+        ("tissue_sample_id", "tis"),
+        ("slice_id", "slice"),
+        ("cell_id", "cell"),
+    ],
+)
+@pytest.mark.parametrize("subject,label", [("A", "A"), ("A_B", "A-B")])
+def test_secondary_label_checks_original_subject(
+    tmp_path: Path, field: str, entity: str, subject: str, label: str
+) -> None:
+    folder = tmp_path / f"sub-{label}"
+    folder.mkdir()
+    prior = folder / f"sub-{label}_{entity}-D-1.nwb"
+    prior.touch()
+    incoming = {"path": "new.nwb", "subject_id": subject, field: "D_1"}
+    calls = []
+
+    def lookup(path: Path) -> dict:
+        calls.append(path)
+        return {"subject_id": earlier, field: "D_1"}
+
+    for earlier in (subject, "other"):
+        calls.clear()
+        labels = get_existing_labels(tmp_path)
+        if earlier == subject:
+            create_unique_filenames_from_metadata(
+                [incoming], existing_labels=labels, lookup=lookup
+            )
+        else:
+            with pytest.raises(OrganizeImpossibleError, match="subject_id"):
+                create_unique_filenames_from_metadata(
+                    [incoming], existing_labels=labels, lookup=lookup
+                )
+        assert calls == [prior]

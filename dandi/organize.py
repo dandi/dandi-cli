@@ -768,7 +768,7 @@ def _assign_labels(
         return by_path.get(path, {})
 
     @cache
-    def choose(value: str, field: str, key: _LabelScope) -> str:
+    def choose(value: str, field: str, key: _LabelScope, owner: str) -> str:
         entity, subject = key
         label = _sanitize_label(value)
         existing = existing_labels.get(key, {})
@@ -798,6 +798,13 @@ def _assign_labels(
         # comma or space in that label also becomes a "+" in the BIDS spelling.
         if "+" in label and field in NWB_ID_FIELDS:
             paths = existing[chosen]
+            for path in paths:
+                prior = original(path).get("subject_id")
+                if field != "subject_id" and not is_undefined(prior) and prior != owner:
+                    raise OrganizeImpossibleError(
+                        f"Conflicting subject_id in {path}: found {prior!r}, "
+                        f"expected {owner!r}. Check the subject folder before organizing."
+                    )
             if not paths or any(original(path).get(field) != value for path in paths):
                 raise OrganizeImpossibleError(
                     f"Cannot verify {field} {value!r} for {entity}-{chosen}. "
@@ -820,6 +827,7 @@ def _assign_labels(
         lambda: defaultdict(set)
     )
     for r in metadata:
+        owner = str(r.get("subject_id"))
         # subject_id is the first one, so it is a label already when used below
         for field, entity in LABEL_FIELDS.items():
             value = r.get(field, None)
@@ -828,9 +836,9 @@ def _assign_labels(
             scope = None if field == "subject_id" else r.get("subject_id")
             key = (entity, scope)
             if isinstance(value, (list, tuple)):
-                r[field] = [choose(str(v), field, key) for v in value]
+                r[field] = [choose(str(v), field, key, owner) for v in value]
             else:
-                r[field] = choose(str(value), field, key)
+                r[field] = choose(str(value), field, key, owner)
                 if field in NWB_ID_FIELDS:
                     used[(field, scope)][r[field]].add(str(value))
 
