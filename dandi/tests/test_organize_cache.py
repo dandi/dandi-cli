@@ -339,3 +339,22 @@ def test_organize_dropped_annex(
     assert (result.exit_code == 0) is accepted, (result.output, result.exception)
     assert path.is_symlink()
     assert len(list(folder.glob("*.nwb"))) == (2 if accepted else 1)
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("exported_time", [None, "1990-01-01T00:00:00+00:00"])
+def test_export_derives_session_from_current_time(
+    tmp_path: Path, simple1_nwb_metadata: dict[str, Any], exported_time: str | None
+) -> None:
+    root = tmp_path / "organized"
+    source = tmp_path / "source.nwb"
+    simple1_nwb_metadata.pop("session_id", None)
+    make_nwb_file(source, subject=Subject(subject_id="A_B"), **simple1_nwb_metadata)
+    row = _export_row(source)
+    row.pop("session_id")
+    if exported_time:
+        row["session_start_time"] = exported_time
+    supplied = source.with_suffix(".json")
+    supplied.write_text(json.dumps(row))
+    _run(root, "copy", supplied)
+    assert (root / "sub-A+B/sub-A+B_ses-20170415T120000.nwb").is_file()

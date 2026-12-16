@@ -56,6 +56,8 @@ inside a label.
 
 When you supply a JSON Lines metadata export in a :file:`.json` file,
 the command verifies these IDs against the current NWB files.
+For recordings without a session ID, it derives the session label from
+the start time in the NWB file, even if the export lists a different time.
 It uses the local metadata cache and reads the file on a cache miss.
 If a file is unreadable or an ID differs, the command stops before
 organizing any files. Restore the files and regenerate the export.

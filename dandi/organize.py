@@ -622,6 +622,9 @@ def _verify_supplied_ids(metadata: list[dict]) -> None:
                 f"Cannot verify the supplied identifiers for {path}. "
                 "Make the NWB file readable and regenerate the metadata export."
             ) from exc
+        # Every start time affects the precision of derived session labels,
+        # including times on rows with explicit session IDs.
+        row["session_start_time"] = current.get("session_start_time")
         for field in NWB_ID_FIELDS:
             supplied, actual = row.get(field), current.get(field)
             if is_undefined(supplied) and is_undefined(actual):
