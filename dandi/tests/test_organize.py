@@ -10,6 +10,7 @@ from typing import Any, NoReturn
 from click.testing import CliRunner
 import dandischema.utils
 from pynwb import NWBHDF5IO
+from pynwb.file import Subject
 import pytest
 import ruamel.yaml
 
@@ -35,7 +36,7 @@ from ..organize import (
     validate_organized_path,
     validate_organized_path_metadata,
 )
-from ..pynwb_utils import _get_image_series, copy_nwb_file, get_object_id
+from ..pynwb_utils import _get_image_series, copy_nwb_file, get_object_id, make_nwb_file
 from ..utils import find_files, list_paths, on_windows, yaml_load
 from ..validate._types import ORIGIN_VALIDATION_DANDI_LAYOUT, Severity
 
@@ -229,6 +230,50 @@ def test_incremental_session_scope(tmp_path: Path) -> None:
                 create_unique_filenames_from_metadata(metadata, existing_labels=labels)
         else:
             create_unique_filenames_from_metadata(metadata, existing_labels=labels)
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "field, entity",
+    [
+        ("session_id", "ses"),
+        ("tissue_sample_id", "tis"),
+        ("slice_id", "slice"),
+        ("cell_id", "cell"),
+    ],
+)
+@pytest.mark.parametrize(
+    "label, original", [("D-1", "D_1"), ("D+1", "D_1"), ("D,1", "D,1"), ("D 1", "D 1")]
+)
+def test_reuse_label_within_subject(
+    tmp_path: Path, field: str, entity: str, label: str, original: str
+) -> None:
+    folder = tmp_path / "sub-X"
+    folder.mkdir()
+    stem = f"sub-X_{entity}-{label}"
+    first = folder / f"{stem}_behavior.nwb"
+    second = folder / f"{stem}_ecephys.nwb"
+    first.touch()
+    second.touch()
+    labels = get_existing_labels(tmp_path)
+    incoming = {"path": "new.nwb", "subject_id": "X", field: original}
+    prior = {first: {field: original}, second: {field: original}}
+
+    result = create_unique_filenames_from_metadata(
+        [incoming],
+        required_fields=[field],
+        existing_labels=labels,
+        lookup=prior.__getitem__,
+    )
+    assert result[0]["dandi_filename"] == f"{stem}.nwb"
+
+    # Even one missing or conflicting ID rules out reuse.
+    for evidence in ({}, {field: "D-1"}):
+        prior[second] = evidence
+        with pytest.raises(OrganizeImpossibleError, match=f"Cannot verify {field}"):
+            create_unique_filenames_from_metadata(
+                [incoming], existing_labels=labels, lookup=prior.__getitem__
+            )
 
 
 @pytest.mark.ai_generated
@@ -837,17 +882,26 @@ def test_nwb_asset_layout_validation(
 @pytest.mark.ai_generated
 @mark_xfail_windows_python313_posixsubprocess
 @pytest.mark.parametrize(
-    "existing, expected_session", [(False, "session+id1"), (True, "session-id1")]
+    "existing, expected_session",
+    [(None, "session+id1"), ("session_id1", "session-id1"), ("session-id1", None)],
 )
 def test_organize_required_field(
-    simple2_nwb: Path, tmp_path: Path, existing: bool, expected_session: str
+    simple1_nwb_metadata: dict[str, Any],
+    simple2_nwb: Path,
+    tmp_path: Path,
+    existing: str | None,
+    expected_session: str | None,
 ) -> None:
     (tmp_path / dandiset_metadata_file).write_text("{}\n")
     folder = tmp_path / "sub-mouse001"
     legacy = folder / "sub-mouse001_ses-session-id1_behavior.nwb"
     if existing:
         folder.mkdir()
-        legacy.touch()
+        make_nwb_file(
+            legacy,
+            subject=Subject(subject_id="mouse001"),
+            **dict(simple1_nwb_metadata, identifier="previous", session_id=existing),
+        )
     r = CliRunner().invoke(
         organize,
         [
@@ -859,7 +913,12 @@ def test_organize_required_field(
             str(simple2_nwb),
         ],
     )
-    assert r.exit_code == 0
+    if expected_session is None:
+        assert r.exit_code != 0
+        assert "Cannot verify session_id" in r.output + str(r.exception)
+        assert list(folder.iterdir()) == [legacy]
+        return
+    assert r.exit_code == 0, (r.output, r.exception)
     expected = [
         tmp_path / dandiset_metadata_file,
         folder / f"sub-mouse001_ses-{expected_session}.nwb",

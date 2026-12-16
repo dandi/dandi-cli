@@ -1,0 +1,173 @@
+"""Public draft evidence for ambiguous labels in organized NWB paths."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Iterator
+from pathlib import Path
+import re
+
+import requests
+from ruamel.yaml.error import YAMLError
+from yarl import URL
+
+from ..consts import known_instances
+from ..dandiset import Dandiset
+from ..exceptions import OrganizeImpossibleError
+
+
+def draft_identifier(root: Path) -> str:
+    """Avoid sending a subject query to the wrong archive or version."""
+    try:
+        md = Dandiset(root).metadata
+        if not isinstance(md, dict):
+            raise ValueError
+        # Dandiset.identifier strips arbitrary archive prefixes. Check the
+        # original value before directing any request to the public API.
+        nested = md.get("dandiset", {})
+        raw = md.get("identifier")
+        if isinstance(nested, dict):
+            raw = nested.get("identifier") or raw
+        if not isinstance(raw, str) or not re.fullmatch(r"(?:DANDI:)?[0-9]{6}", raw):
+            raise ValueError
+        identifier = raw.removeprefix("DANDI:")
+        if md.get("version", "draft") != "draft" or md.get("id") not in (
+            None,
+            f"DANDI:{identifier}/draft",
+        ):
+            raise ValueError
+        return identifier
+    except (ValueError, OSError, YAMLError) as exc:
+        raise OrganizeImpossibleError(
+            "--archive-lookup requires a public DANDI draft identifier in "
+            "dandiset.yaml at the destination. Check the archive and version."
+        ) from exc
+
+
+def draft_recordings(identifier: str, label: str) -> Iterator[tuple[str, dict | None]]:
+    """List a subject's possible spellings without fetching individual assets."""
+    # The Archive glob is case-insensitive. Each '+' could have been a literal
+    # plus, a hyphen, or punctuation retained by an older organizer.
+    if not label.strip("+"):
+        raise OrganizeImpossibleError(
+            f"Cannot narrow the draft search for sub-{label}. "
+            "Organize against a complete local Dandiset instead."
+        )
+    pattern = "sub-" + re.sub(r"\++", "*", label) + "/*.nwb"
+    url = (
+        f"{known_instances['dandi'].api}/dandisets/{identifier}/versions/draft/assets/"
+    )
+    params = dict(glob=pattern, metadata="true", order="path", page_size="1000")
+    seen: set[str] = set()
+    page = 1
+    try:
+        while True:
+            response = requests.get(
+                url, params=params, timeout=10, allow_redirects=False
+            )
+            response.raise_for_status()
+            if response.status_code != 200:
+                raise ValueError(f"Unexpected response status {response.status_code}")
+            data = response.json()
+            # The Archive only supplies the total count on the first page.
+            if page == 1:
+                count = data["count"]
+                if type(count) is not int or count < 0:
+                    raise ValueError("Invalid asset count")
+            rows = data["results"]
+            if not isinstance(rows, list):
+                raise ValueError("Invalid asset list")
+            for row in rows:
+                if not isinstance(row, dict):
+                    raise ValueError("Invalid asset record")
+                path = row["path"]
+                if not isinstance(path, str) or path in seen:
+                    raise ValueError("Invalid or duplicate asset path")
+                seen.add(path)
+                yield path, row.get("metadata")
+            if data["next"] is None:
+                if len(seen) != count:
+                    raise ValueError("Incomplete asset list")
+                break
+            page += 1
+            params = dict(params, page=str(page))
+            # Never follow a redirect or a next link to an unrelated endpoint.
+            if not rows or len(seen) >= count or not isinstance(data["next"], str):
+                raise ValueError("Invalid pagination")
+            following = URL(data["next"])
+            if following.with_query(None) != URL(url) or sorted(
+                following.query.items()
+            ) != sorted(params.items()):
+                raise ValueError("Unexpected next page")
+    except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
+        raise OrganizeImpossibleError(
+            f"Cannot check the public draft of Dandiset {identifier} for sub-{label} "
+            f"({exc}). Retry or organize against an up-to-date local copy "
+            "without --archive-lookup."
+        ) from exc
+
+
+def matches_annex_key(root: Path, path: Path, metadata: dict) -> bool:
+    """Require a dropped SHA-256 annex link and its independently recorded digest."""
+    if not path.is_symlink():
+        return False
+    try:
+        target = path.resolve()
+        objects = (root / ".git" / "annex" / "objects").resolve()
+    except (OSError, RuntimeError):
+        return False
+    if not target.is_relative_to(objects) or target.parent.name != target.name:
+        return False
+    key = re.fullmatch(r"SHA256E?-s[0-9]+--([0-9a-f]{64})(?:[.].*)?", target.name)
+    digest = metadata.get("digest")
+    return bool(
+        key and isinstance(digest, dict) and digest.get("dandi:sha2-256") == key[1]
+    )
+
+
+def _records(md: dict, relation: str) -> list[dict]:
+    records = md.get(relation)
+    if records is None:
+        return []
+    if not isinstance(records, list) or not all(isinstance(r, dict) for r in records):
+        raise OrganizeImpossibleError(f"Invalid {relation} in public draft metadata.")
+    return records
+
+
+def draft_identity(metadata: dict) -> dict[str, str]:
+    """Read single unambiguous identifiers from the DANDI asset metadata."""
+    fields: dict[str, list] = defaultdict(list)
+    for field, relation, kind in (
+        ("subject_id", "wasAttributedTo", "Participant"),
+        ("session_id", "wasGeneratedBy", "Session"),
+    ):
+        for record in _records(metadata, relation):
+            if record.get("schemaKey") == kind:
+                fields[field].append(record.get("identifier"))
+
+    # Reverse the nesting used by metadata.util.extract_wasDerivedFrom().
+    samples = _records(metadata, "wasDerivedFrom").copy()
+    while samples:
+        sample = samples.pop()
+        if sample.get("schemaKey") != "BioSample":
+            continue
+        sample_type = sample.get("sampleType", {})
+        if not isinstance(sample_type, dict) or not isinstance(
+            sample_type.get("name"), str
+        ):
+            raise OrganizeImpossibleError(
+                "Invalid sample type in public draft metadata."
+            )
+        sample_field = {
+            "tissuesample": "tissue_sample_id",
+            "slice": "slice_id",
+            "cell": "cell_id",
+        }.get(sample_type["name"])
+        if sample_field is not None:
+            fields[sample_field].append(sample.get("identifier"))
+        samples.extend(_records(sample, "wasDerivedFrom"))
+    return {
+        field: ids[0]
+        for field, ids in fields.items()
+        if len(ids) == 1 and isinstance(ids[0], str) and ids[0].strip()
+    }

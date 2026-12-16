@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 from click.testing import CliRunner, Result
 import h5py
 from pynwb.file import Subject
 import pytest
+import requests
 
 from ..cli.cmd_organize import organize
 from ..consts import dandiset_metadata_file
@@ -135,9 +137,8 @@ def test_organize_lookup(
     simple1_nwb_metadata: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
     case: str,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    import requests
-
     root = tmp_path / "dataset"
     label = "AB" if case == "plain" else "A-B"
     subject = "AB" if case == "plain" else "A_B"
@@ -164,8 +165,6 @@ def test_organize_lookup(
     calls = []
 
     def get(url: str, **kwargs: Any) -> Any:
-        from unittest.mock import Mock
-
         calls.append((url, kwargs["params"]))
         if case == "offline":
             raise requests.Timeout()
@@ -180,7 +179,7 @@ def test_organize_lookup(
         )
         response = Mock(status_code=200)
         response.json.return_value = dict(
-            next=None, results=[dict(path=relative, metadata=md)]
+            next=None, count=1, results=[dict(path=relative, metadata=md)]
         )
         return response
 
@@ -198,13 +197,19 @@ def test_organize_lookup(
             str(new),
         ],
     )
-    if case in {"disabled", "local", "plain"}:
+    assert "missing recordings" not in caplog.text
+    if case in {"disabled", "plain"}:
         assert not calls
     else:
         assert calls == [
             (
                 "https://api.dandiarchive.org/api/dandisets/000001/versions/draft/assets/",
-                {"path": old.relative_to(root).as_posix(), "metadata": "true"},
+                {
+                    "glob": "sub-a*b/*.nwb",
+                    "metadata": "true",
+                    "page_size": "1000",
+                    "order": "path",
+                },
             )
         ]
     if case in {"match", "local", "plain"}:
@@ -212,5 +217,6 @@ def test_organize_lookup(
         assert set(root.rglob("*.nwb")) == {old, folder / f"sub-{label}_ses-2.nwb"}
     else:
         assert result.exit_code != 0
-        assert "subject_id" in result.output + str(result.exception)
+        message = result.output + str(result.exception)
+        assert ("public draft" if case == "offline" else "subject_id") in message
         assert set(root.rglob("*.nwb")) == {old}

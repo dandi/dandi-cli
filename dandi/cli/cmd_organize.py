@@ -69,8 +69,9 @@ from ..organize import CopyMode, FileOperationMode, OrganizeInvalid
 @click.option(
     "--archive-lookup",
     is_flag=True,
-    help="Send paths of unavailable SHA-256 git-annex recordings to the public "
-    "DANDI draft API to verify ambiguous labels against matching asset metadata.",
+    help="Send subject search patterns to the public DANDI draft API to check "
+    "ambiguous labels, including recordings missing from the destination. "
+    "Requires a DANDI draft ID in dandiset.yaml.",
 )
 @devel_debug_option()
 @map_to_click_exceptions
@@ -124,10 +125,19 @@ def organize(
     distinct subject IDs, or distinct session (tissue sample, slice, cell) IDs
     of a subject, would get the same label or labels differing only in case.
 
-    Reusing an ambiguous subject label requires matching metadata for all
-    recordings using it. The command checks cached or local NWB metadata
-    as needed. Use --archive-lookup to check dropped SHA-256 annex files.
-    Files missing entirely from a partial checkout cannot be checked.
+    An ambiguous subject, session, tissue sample, slice or cell label can
+    only be reused when the original IDs agree. The command checks supplied
+    metadata, the local cache and readable NWB files. It caches original NWB
+    metadata after copying, moving or hard-linking unchanged recordings.
+
+    Organize additions against an up-to-date local copy of the Dandiset.
+    A partial download can hide conflicts. In a Git checkout, restore missing
+    tracked paths first. You can leave git-annex content dropped.
+
+    With --archive-lookup, the command checks the public draft for missing
+    recordings in the relevant subject folders, even when all local files
+    are readable. It can verify dropped git-annex content if the SHA-256
+    key matches the draft. It stops if it cannot complete a required check.
 
     You can visit https://dandiarchive.org for a growing collection of
     (re)organized dandisets.

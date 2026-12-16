@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 import os.path
 from pathlib import Path
 import re
-from typing import Any
+from stat import S_ISREG
+import time
+from typing import Any, NamedTuple
 
 from dandischema import models
 
@@ -27,7 +32,88 @@ from ..utils import find_parent_directory_containing
 lgr = get_logger()
 
 
-# Disable this for clean hacking
+class _FileState(NamedTuple):
+    device: int
+    inode: int
+    size: int
+    modified: int
+    changed: int
+
+
+def _file_state(path: Path) -> _FileState | None:
+    try:
+        st = path.lstat()
+    except OSError:
+        return None
+    if not S_ISREG(st.st_mode):
+        return None
+    return _FileState(st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+# A seed applies only while populating a single entry through the ordinary
+# memoized function. Its public signature and cache keys stay unchanged.
+_seed: ContextVar[tuple[Path, _FileState, dict[str, Any]] | None] = ContextVar(
+    "organized_nwb_metadata", default=None
+)
+
+
+class _OrganizeCache:
+    """Transfer original metadata to unchanged recordings at their final paths."""
+
+    def __init__(self) -> None:
+        self.sources: dict[str, _FileState | None] = {}
+        self.pending: list[tuple[Path, _FileState, dict[str, Any]]] = []
+
+    def watch(self, paths: Iterable[str]) -> None:
+        """Snapshot inputs before their metadata is read."""
+        if os.getenv("DANDI_CACHE", os.getenv("FSCACHER_CACHE")) != "ignore":
+            self.sources = {path: _file_state(Path(path)) for path in paths}
+
+    @contextmanager
+    def transfer(
+        self, original: dict[str, Any], target: Path, *, copying: bool
+    ) -> Iterator[None]:
+        """Track a successful copy, same-filesystem move or hard link."""
+        source = Path(original["path"])
+        before = self.sources.get(original["path"])
+        if not before or "bids_version" in original or _file_state(source) != before:
+            yield
+            return
+        yield
+        after = _file_state(target)
+        if after is None or after.size != before.size:
+            return
+        if copying:
+            # GNU cp may set a fresh destination mtime. Recheck the source,
+            # including its change time, instead of relying on that timestamp.
+            if _file_state(source) != before:
+                return
+        elif after != before._replace(changed=after.changed):
+            # A rename or hard link can change ctime, but retains the inode.
+            return
+        self.pending.append((target, after, original))
+
+    def prime(self) -> None:
+        if not self.pending:
+            return
+        # fscacher skips files modified within 10 ms. Give a fresh batch a
+        # single settling interval, then recheck each file inside the getter.
+        now = time.time_ns()
+        if any(0 <= now - state.modified < 10_000_000 for _, state, _ in self.pending):
+            time.sleep(0.01)
+        for target, state, original in self.pending:
+            try:
+                if find_bids_dataset_description(target):
+                    continue
+                token = _seed.set((target, state, original))
+                try:
+                    get_metadata(target)
+                finally:
+                    _seed.reset(token)
+            except Exception as exc:
+                lgr.debug("Cannot prime the metadata cache for %s: %s", target, exc)
+
+
 @metadata_cache.memoize_path
 def get_metadata(
     path: str | Path | Readable, digest: Digest | None = None
@@ -43,6 +129,14 @@ def get_metadata(
     -------
     dict
     """
+
+    seed = _seed.get()
+    if seed is not None and path == seed[0] and digest is None:
+        target, state, original = seed
+        if _file_state(target) != state:
+            raise RuntimeError("Organized file changed before caching")
+        # organize() adds the source path to the metadata it received.
+        return {k: v for k, v in original.items() if k != "path"}
 
     # when we run in parallel, these annoying warnings appear
     ignore_benign_pynwb_warnings()

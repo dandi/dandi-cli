@@ -31,6 +31,13 @@ from . import get_logger
 from .consts import dandi_layout_fields
 from .dandiset import Dandiset
 from .exceptions import OrganizeImpossibleError
+from .support.git_inventory import tracked_nwb_paths
+from .support.organize import (
+    draft_identifier,
+    draft_identity,
+    draft_recordings,
+    matches_annex_key,
+)
 from .utils import (
     AnyPath,
     Parallel,
@@ -185,8 +192,9 @@ def create_unique_filenames_from_metadata(
       returned by `get_existing_labels`.  An existing label produced from the
       same value by an older version of dandi-cli is used instead of a new one,
       so that files of the same subject (session, ...) keep sharing it.
-      Reusing a subject label containing punctuation or spaces requires
-      matching metadata for every local recording with that label.
+      For subject, session, tissue sample, slice and cell labels containing
+      punctuation or spaces, every recording using that label in the same
+      scope must have the same original identifier.
     lookup: callable, optional
       Read original metadata for a recording omitted from the input.
 
@@ -584,13 +592,17 @@ def get_existing_labels(dandiset_path: AnyPath) -> _ExistingLabels:
         if not subdir.is_dir():
             continue
         subject = subdir.name[len("sub-") :]
-        recordings = labels["sub", None].setdefault(subject, set())
+        labels["sub", None].setdefault(subject, set())
         for f in subdir.glob("*.nwb"):
-            recordings.add(f.absolute())
-            for entity, label in _get_entities(f.name).items():
-                key = (entity, None if entity == "sub" else subject)
-                labels[key].setdefault(label, set()).add(f.absolute())
+            _register_recording(labels, subject, f.absolute())
     return labels
+
+
+def _register_recording(labels: _ExistingLabels, subject: str, path: Path) -> None:
+    labels["sub", None].setdefault(subject, set()).add(path)
+    for entity, label in _get_entities(path.name).items():
+        key = (entity, None if entity == "sub" else subject)
+        labels[key].setdefault(label, set()).add(path)
 
 
 def _get_entities(filename: str) -> dict[str, str]:
@@ -605,58 +617,98 @@ def _get_entities(filename: str) -> dict[str, str]:
     return entities
 
 
-def _archive_identity(root: Path, path: Path) -> dict:
-    """Look up a dropped annex object only when its key identifies the content."""
-    import requests
+def _lookup_subjects(metadata: list[dict]) -> dict[str, set[str]]:
+    """Limit inventory checks to subjects with ambiguous identifiers."""
+    subjects: dict[str, set[str]] = defaultdict(set)
+    for record in metadata:
+        if any(
+            "+" in _sanitize_label(str(record[field]))
+            for field in _COLLISION_CHECKED_FIELDS
+            if not is_undefined(record.get(field))
+        ):
+            subject = str(record["subject_id"])
+            subjects[_sanitize_label(subject).lower()].add(subject)
+    return subjects
 
-    from .consts import known_instances
 
-    if not path.is_symlink():
-        return {}
-    target = path.resolve()
-    objects = root / ".git" / "annex" / "objects"
-    if (
-        not target.is_relative_to(objects.resolve())
-        or target.parent.name != target.name
-    ):
-        return {}
-    key = re.fullmatch(r"SHA256E?-s[0-9]+--([0-9a-f]{64})(?:[.].*)?", target.name)
-    if not key:
-        return {}
-    identifier = Dandiset(root).identifier
-    if not re.fullmatch(r"[0-9]{6}", identifier):
-        return {}
-    relative = path.relative_to(root).as_posix()
-    api = known_instances["dandi"].api
-    response = requests.get(
-        f"{api}/dandisets/{identifier}/versions/draft/assets/",
-        params={"path": relative, "metadata": "true"},
-        timeout=10,
-        allow_redirects=False,
-    )
-    response.raise_for_status()
-    page = response.json()
-    if response.status_code != 200 or page["next"] is not None:
-        return {}
-    matches = [r for r in page["results"] if r["path"] == relative]
-    if len(matches) != 1:
-        return {}
-    md = matches[0]["metadata"]
-    if md["path"] != relative or md["digest"]["dandi:sha2-256"] != key[1]:
-        return {}
-    result = {}
-    for field, relation, kind in (
-        ("subject_id", "wasAttributedTo", "Participant"),
-        ("session_id", "wasGeneratedBy", "Session"),
-    ):
-        ids = [
-            r.get("identifier")
-            for r in md.get(relation, [])
-            if r.get("schemaKey") == kind
-        ]
-        if len(ids) == 1 and isinstance(ids[0], str) and ids[0].strip():
-            result[field] = ids[0]
-    return result
+def _include_draft_recordings(
+    root: Path, subjects: dict[str, set[str]], labels: _ExistingLabels
+) -> dict[Path, dict]:
+    """Include missing draft paths in the same label checks as local recordings."""
+    identifier = draft_identifier(root)
+    evidence: dict[Path, dict] = {}
+    warned = False
+    folders: dict[str, set[str]] = defaultdict(set)
+    for existing in labels.get(("sub", None), {}):
+        folders[_sanitize_label(existing).lower()].add(existing)
+    for label, originals in subjects.items():
+        for relative, md in draft_recordings(identifier, label):
+            # The Archive wildcard also matches slashes and arbitrary strings.
+            # Keep only direct recordings in the requested subject scope.
+            folder, sep, name = relative.partition("/")
+            subject = folder.removeprefix("sub-")
+            if (
+                not sep
+                or "/" in name
+                or not name.endswith(".nwb")
+                or not folder.startswith("sub-")
+                or _sanitize_label(subject).lower() != label
+            ):
+                continue
+            if "\x00" in relative or "\\" in relative:
+                raise OrganizeImpossibleError(
+                    f"Invalid public draft path {relative!r}."
+                )
+            path = root / folder / name
+            if path.parent != root / folder or path.name != name:
+                raise OrganizeImpossibleError(
+                    f"Invalid public draft path {relative!r}."
+                )
+            local = path in labels["sub", None].get(subject, ())
+            if local and path.is_file():
+                continue
+            if not local and not warned:
+                lgr.warning(
+                    "This destination is missing recordings from the public draft of "
+                    "Dandiset %s, including %s. Checking them requires archive requests. "
+                    "To avoid extra requests, organize future additions against an "
+                    "up-to-date local copy of the original Dandiset. With a complete, "
+                    "readable copy, omit --archive-lookup.",
+                    identifier,
+                    relative,
+                )
+                warned = True
+            if not isinstance(md, dict) or md.get("path") != relative:
+                raise OrganizeImpossibleError(
+                    f"Cannot verify the draft metadata path for {relative!r}."
+                )
+            if local:
+                # A matching path alone cannot identify a dropped local file.
+                if matches_annex_key(root, path, md):
+                    identity = draft_identity(md)
+                    if identity.get("subject_id") in originals:
+                        evidence[path] = identity
+                continue
+
+            identity = draft_identity(md)
+            # A preferred local spelling can otherwise hide a conflicting
+            # archive-only alias, or vice versa.
+            if identity.get("subject_id") not in originals:
+                raise OrganizeImpossibleError(
+                    f"Cannot verify subject_id for {relative} in the public draft of "
+                    f"Dandiset {identifier}. Its participant identifier is missing, "
+                    "ambiguous or different. Check the original Dandiset before adding files."
+                )
+            folders[label].add(subject)
+            if len(folders[label]) != 1:
+                raise OrganizeImpossibleError(
+                    f"Multiple subject spellings across the destination and draft of "
+                    f"Dandiset {identifier} could match sub-{label}. "
+                    "Check the original Dandiset before adding files."
+                )
+            _register_recording(labels, subject, path)
+            evidence[path] = identity
+    return evidence
 
 
 def _assign_labels(
@@ -726,13 +778,9 @@ def _assign_labels(
                 return label
         else:
             return label
-        # Older labels can contain hyphens, commas or spaces. A match after
-        # substitution alone cannot establish which subject owns the folder.
-        if chosen == label:
-            needs_evidence = "+" in label and field in _COLLISION_CHECKED_FIELDS
-        else:
-            needs_evidence = field == "subject_id"
-        if needs_evidence:
+        # Check the BIDS spelling even when reusing an older label. A hyphen,
+        # comma or space in that label also becomes a "+" in the BIDS spelling.
+        if "+" in label and field in _COLLISION_CHECKED_FIELDS:
             paths = existing[chosen]
             if not paths or any(original(path).get(field) != value for path in paths):
                 raise OrganizeImpossibleError(
@@ -1169,9 +1217,11 @@ def organize(
             )
 
     # Avoid heavy import by importing within function:
+    from .metadata.nwb import _OrganizeCache
     from .pynwb_utils import ignore_benign_pynwb_warnings
 
     ignore_benign_pynwb_warnings()
+    cache_entries = _OrganizeCache()
 
     if not paths:
         try:
@@ -1208,6 +1258,13 @@ def organize(
             )
             paths = list(set(paths))
         link_test_file = paths[0] if paths else None
+        if not update_external_file_paths and files_mode in (
+            FileOperationMode.COPY,
+            FileOperationMode.MOVE,
+            FileOperationMode.HARDLINK,
+            FileOperationMode.AUTO,
+        ):
+            cache_entries.watch(paths)
         lgr.info("Loading metadata from %d files", len(paths))
         # Done here so we could still reuse cached 'get_metadata'
         # without having two types of invocation and to guard against
@@ -1264,7 +1321,9 @@ def organize(
                     "\n".join(fmt),
                 )
 
-    metadata, skip_invalid = filter_invalid_metadata_rows([m for m, _ in metadata_excs])
+        metadata = [m for m, _ in metadata_excs]
+
+    metadata, skip_invalid = filter_invalid_metadata_rows(metadata)
     if skip_invalid:
         msg = (
             "%d out of %d files were found not containing all necessary "
@@ -1290,22 +1349,42 @@ def organize(
 
     root = Path(dandiset_path).absolute()
 
+    labels = get_existing_labels(root)
+    archive: dict[Path, dict] = {}
+    if subjects := _lookup_subjects(metadata):
+        for relative in tracked_nwb_paths(root):
+            folder, _, name = relative.partition("/")
+            subject = folder.removeprefix("sub-")
+            if _sanitize_label(subject).lower() not in subjects:
+                continue
+            if root / folder / name not in labels["sub", None].get(subject, ()):
+                raise OrganizeImpossibleError(
+                    f"The recording {relative} is tracked by Git but missing from this checkout. "
+                    "Restore the path or stage its removal if you deleted it intentionally. "
+                    "You can leave git-annex content dropped."
+                )
+        if archive_lookup:
+            archive = _include_draft_recordings(root, subjects, labels)
+
     def lookup(path: Path) -> dict:
+        # Avoid heavy import by importing within function:
         from .metadata.nwb import get_metadata
 
         try:
             if path.is_file():
-                return get_metadata(path)
-            if archive_lookup:
-                return _archive_identity(root, path)
+                local_metadata: dict = get_metadata(path)
+                return local_metadata
+            return archive.get(path, {})
         except Exception as exc:
             lgr.warning("Cannot read identity metadata for %s: %s", path, exc)
         return {}
 
+    # Keep original IDs separate from the normalized labels used in filenames.
+    originals = {row["path"]: row for row in metadata}
     metadata = create_unique_filenames_from_metadata(
         metadata,
         required_fields=required_fields,
-        existing_labels=get_existing_labels(dandiset_path),
+        existing_labels=labels,
         lookup=lookup,
     )
 
@@ -1358,6 +1437,11 @@ def organize(
     existing = []
     for e in metadata:
         dandi_fullpath = op.join(dandiset_path, e["dandi_path"])
+        if root / e["dandi_path"] in archive and not op.lexists(dandi_fullpath):
+            raise OrganizeImpossibleError(
+                f"{e['dandi_path']} already exists in the public draft. "
+                "Check the original Dandiset before adding files."
+            )
         if op.lexists(dandi_fullpath):
             # It might be the same file, then we would not complain
             if not (
@@ -1432,9 +1516,15 @@ def organize(
             if files_mode is FileOperationMode.SIMULATE:
                 os.symlink(e_path, dandi_fullpath)
             else:
-                files_mode.as_copy_mode().copy(e_path, dandi_fullpath)
+                with cache_entries.transfer(
+                    originals[e["path"]],
+                    Path(dandi_abs_fullpath),
+                    copying=files_mode is FileOperationMode.COPY,
+                ):
+                    files_mode.as_copy_mode().copy(e_path, dandi_fullpath)
                 acted_upon.append(e)
 
+    cache_entries.prime()
     if acted_upon and in_place:
         # We might need to cleanup a bit - e.g. prune empty directories left
         # by the move in in-place mode

@@ -1,0 +1,164 @@
+"""Metadata retained at the destination of an organize operation."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import shutil
+from typing import Any
+
+from click.testing import CliRunner
+import h5py
+from pynwb.file import Subject
+import pytest
+
+from ..cli.cmd_organize import organize
+from ..metadata import nwb
+from ..misctypes import DUMMY_DANDI_ETAG
+from ..pynwb_utils import make_nwb_file
+
+
+def _run(root: Path, mode: str, source: Path, *extra: str) -> None:
+    result = CliRunner().invoke(
+        organize,
+        [
+            "--dandiset-path",
+            str(root),
+            "-f",
+            mode,
+            "--required-field=session_id",
+            *extra,
+            str(source),
+        ],
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+
+
+@pytest.fixture
+def recording(tmp_path: Path, simple1_nwb_metadata: dict[str, Any]) -> Path:
+    source = tmp_path / "source.nwb"
+    make_nwb_file(
+        source,
+        subject=Subject(subject_id="A_B"),
+        **dict(simple1_nwb_metadata, session_id="day_1"),
+    )
+    return source
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("mode", ["copy", "fresh-copy", "move", "hardlink"])
+def test_organize_primes_original_metadata(
+    mode: str,
+    recording: Path,
+    simple1_nwb_metadata: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = recording.parent / "organized"
+    old = root / "sub-A+B" / "sub-A+B_ses-day+1.nwb"
+    incoming = recording.parent / "new.nwb"
+    make_nwb_file(
+        incoming,
+        subject=Subject(subject_id="A_B"),
+        **dict(simple1_nwb_metadata, session_id="day_2"),
+    )
+    if mode == "fresh-copy":
+        # Like GNU cp without --preserve, use a new modification time.
+        monkeypatch.setattr("dandi.organize.copy_file", shutil.copyfile)
+        mode = "copy"
+    original_init = h5py.File.__init__
+    opened: list[str | Path] = []
+
+    def trace(self: Any, name: Any, *args: Any, **kwargs: Any) -> None:
+        path = name if isinstance(name, (str, Path)) else getattr(name, "name", None)
+        if isinstance(path, (str, Path)) and Path(path).absolute() == old:
+            opened.append(path)
+        original_init(self, name, *args, **kwargs)
+
+    monkeypatch.setattr(h5py.File, "__init__", trace)
+    _run(root, mode, recording)
+    _run(root, "copy", incoming)
+    assert set(root.rglob("*.nwb")) == {old, old.with_name("sub-A+B_ses-day+2.nwb")}
+    metadata = nwb.get_metadata(old)
+    assert (metadata["subject_id"], metadata["session_id"]) == ("A_B", "day_1")
+    assert "path" not in metadata
+    assert not opened
+
+    # A digest-specific call has a different cache key.
+    assert nwb.get_metadata(old, digest=DUMMY_DANDI_ETAG)["subject_id"] == "A_B"
+    assert opened
+    with h5py.File(old, "r+") as f:
+        f["general/subject/subject_id"][()] = "A-B"
+    assert nwb.get_metadata(old)["subject_id"] == "A-B"
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "case",
+    [
+        "dry",
+        "simulate",
+        "ignore",
+        "bids",
+        "rewrite",
+        "error",
+        "changed",
+        "changed-target",
+    ],
+)
+def test_destination_cache_safeguards(
+    case: str, recording: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = recording.parent / "organized"
+    mode = case if case in ("dry", "simulate") else "copy"
+    if case == "ignore":
+        monkeypatch.setenv("DANDI_CACHE", "ignore")
+    if case == "bids":
+        root.mkdir()
+        (root / "dataset_description.json").write_text(
+            '{"BIDSVersion":"1.9.0","Name":"Example"}'
+        )
+    read = nwb.get_metadata
+    destinations: list[Path] = []
+
+    def observe(path: Path | str) -> dict[str, Any]:
+        if Path(path).is_relative_to(root):
+            destinations.append(Path(path))
+            if case == "error":
+                raise OSError("Cache unavailable")
+            if case == "changed-target":
+                # The destination changes just before priming its cache.
+                with h5py.File(path, "r+") as f:
+                    f["general/subject/subject_id"][()] = "A-B"
+        metadata: dict[str, Any] = read(path)
+        if case == "changed" and Path(path) == recording:
+            with h5py.File(recording, "r+") as f:
+                f["general/subject/subject_id"][()] = "A-B"
+        return metadata
+
+    monkeypatch.setattr(nwb, "get_metadata", observe)
+    extra = ["--update-external-file-paths"] if case == "rewrite" else []
+    _run(root, mode, recording, *extra)
+    assert len(destinations) == int(case in ("error", "changed-target"))
+    if case in ("error", "changed", "changed-target"):
+        (old,) = root.rglob("*.nwb")
+        assert read(old)["subject_id"] == ("A_B" if case == "error" else "A-B")
+
+
+@pytest.mark.ai_generated
+def test_supplied_metadata_does_not_prime_cache(recording: Path) -> None:
+    root = recording.parent / "organized"
+    supplied = recording.with_suffix(".json")
+    supplied.write_text(
+        json.dumps(
+            dict(
+                path=str(recording),
+                nwb_version="2.0.0",
+                subject_id="A-B",
+                session_id="day_1",
+                external_file_objects=[],
+            )
+        )
+    )
+    _run(root, "copy", supplied)
+    (target,) = root.rglob("*.nwb")
+    assert nwb.get_metadata(target)["subject_id"] == "A_B"
