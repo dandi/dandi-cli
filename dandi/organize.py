@@ -605,8 +605,10 @@ def get_existing_labels(dandiset_path: AnyPath) -> _ExistingLabels:
 def _register_recording(labels: _ExistingLabels, subject: str, path: Path) -> None:
     labels["sub", None].setdefault(subject, set()).add(path)
     for entity, label in _get_entities(path.name).items():
-        key = (entity, None if entity == "sub" else subject)
-        labels[key].setdefault(label, set()).add(path)
+        # A misplaced sub- token in the filename does not put the recording
+        # in a second folder. The validator diagnoses that mismatch.
+        if entity != "sub":
+            labels[entity, subject].setdefault(label, set()).add(path)
 
 
 def _get_entities(filename: str) -> dict[str, str]:

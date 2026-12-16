@@ -169,3 +169,23 @@ def test_plain_subject_scope(tmp_path: Path, earlier: Any, finding: str | None) 
     else:
         assert [row["subject_id"] for row in plan()] == ["X", "X"]
     assert calls == [first, other]
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("label,subject", [("X", "X"), ("X-Y", "X_Y")])
+def test_filename_cannot_put_recording_in_another_folder(
+    tmp_path: Path, label: str, subject: str
+) -> None:
+    other = tmp_path / "sub-other"
+    other.mkdir()
+    path = other / f"sub-{label}_ses-1.nwb"
+    path.touch()
+    labels = get_existing_labels(tmp_path)
+    assert labels["sub", None] == {"other": {path}}
+    assert labels["ses", "other"] == {"1": {path}}
+    (row,) = create_unique_filenames_from_metadata(
+        [dict(path="new.nwb", subject_id=subject, session_id="2")],
+        existing_labels=labels,
+        lookup=lambda p: pytest.fail(f"Unrelated recording {p}"),
+    )
+    assert row["subject_id"] == subject.replace("_", "+")
