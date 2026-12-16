@@ -79,33 +79,80 @@ produce the same label, the organizer stops. It also stops if the new
 path is taken. Use ``--required-field session_id`` from the first addition
 to include the session in every name.
 
-When an ID check fails
-----------------------
+Adding recordings to an existing Dandiset
+-----------------------------------------
 
-A **conflict** means that the organizer found a different ID in an earlier
-recording or its verified draft metadata. Check the two IDs and the path
-in the message before grouping the files. Two spellings alone cannot tell
-you whether the IDs refer to the same animal.
+A partial copy can omit an entire subject folder. Even if the organizer
+knows the IDs of every visible recording, it may be missing the one that
+would reveal a conflict. The **inventory** is the list of recording paths.
+A git-annex link still counts as a path when its content is dropped.
 
-An **unverified** ID means there is too little evidence to decide.
-For example, a recording may be unreadable or the public draft may list
-several participants. Restore the file and check its original metadata.
-By default either finding stops the addition. The organizer reports the
-first example for each field, context and finding, so an unreadable file
-cannot hide a conflict in another recording.
+By default, the organizer needs evidence that the inventory is complete
+for a subject if any incoming subject, session, tissue sample, slice or
+cell ID produces a label containing ``+``. This includes a literal ``+``.
+For example, a session ID of ``day_1`` triggers this check even if the
+subject is ``Mouse7``. The check covers NWB files directly inside matching
+subject folders, including older spellings.
 
-You can try a less restrictive policy with a dry run. For example, to
-allow missing local IDs under ambiguous labels while still stopping on
-known conflicts, run::
+- **Starting a new project.** An absent or empty destination accepts the
+  first batch. After that, a directory of files alone cannot establish
+  which paths should be present. Organize a batch together when possible.
+- **Working locally before registration.** Verify the paths and commit
+  them to Git. The organizer checks the last commit and index against the
+  checkout and includes visible new recordings. It accepts this local
+  inventory only when there is no :file:`.dandi` directory and
+  :file:`dandiset.yaml` is absent or contains only an empty mapping
+  (``{}``). Initializing Git alone is insufficient.
+- **Adding to a public Dandiset.** Use an up-to-date checkout with the
+  correct draft identifier in :file:`dandiset.yaml`. Include
+  :option:`--archive-lookup` to check the current draft, even if all the
+  IDs are cached. A local Git commit, a saved asset list or a matching file
+  count cannot establish that the public draft is still current.
 
-    dandi organize -f dry --identity-check ambiguous unverified warn new.nwb
+For example, preview two sessions in one command from the Dandiset root::
 
-A warning allows placement even though a check failed. Review the
-proposed destinations before using this option to write files.
-The checks in :ref:`dandi_validate` are separate.
+    dandi organize -f dry --archive-lookup session1.nwb session2.nwb
+
+If Git reports a missing recording, restore the path or commit its removal
+if intentional. Repair an unreadable index before retrying. A public draft
+cannot establish which unpublished files were in a local checkout.
+A recording missing from both sources can still go undetected, as can
+changes made after the draft search.
+
+If all incoming labels contain only letters and digits, the organizer
+still checks the IDs in a matching subject folder and stops on a known
+Git problem. It does not ordinarily require proof that every path is
+present. Use ``--identity-check plain inventory error`` to require that
+proof for plain labels too.
+
+When the organizer stops
+------------------------
+
+The organizer reports three findings separately. Each stops the addition
+by default. A single command can report several problems, including a
+conflict in one file and an unreadable ID in another.
+
+- **Conflict** (``conflict``). An earlier ID differs from the incoming ID.
+  Check the path and both IDs before grouping the files. Only the data
+  owner can say whether two IDs refer to the same animal.
+- **Insufficient identity evidence** (``unverified``). The organizer knows
+  about an earlier recording but cannot verify its ID. Restore the file
+  or check that the original metadata is available for its git-annex link.
+- **Insufficient inventory evidence** (``inventory``). The organizer cannot
+  establish which paths should be present. Check the destination and Git
+  checkout. For a public draft, retry with :option:`--archive-lookup`.
+
+To see where files would go if you allowed an uncertain local inventory
+but still required matching IDs for known recordings, use a dry run::
+
+    dandi organize -f dry --identity-check ambiguous inventory warn new.nwb
+
+A warning allows placement even if a missing folder hides a different ID.
+Changing the inventory rule leaves the conflict and unverified ID rules
+in force. The checks in :ref:`dandi_validate` are separate.
 
 Using cached IDs after dropping git-annex content
-------------------------------------------------
+-------------------------------------------------
 
 A recording can still be checked after you drop its contents if DANDI
 read its metadata while it was a locked git-annex link. You can use
@@ -136,11 +183,6 @@ for copying, verify an unreadable JSON export input or reveal missing paths.
 No archive request is needed to use local IDs. Enabling
 :option:`--archive-lookup` separately checks the public draft for missing
 paths, even on a cache hit.
-
-Use a complete local copy when adding recordings.
-The command checks for missing paths in the local Git index when available.
-If the index cannot be read, repair the checkout before continuing.
-Use :option:`--archive-lookup` to check the public draft for missing recordings.
 
 You can visit https://dandiarchive.org for a growing collection of
 (re)organized dandisets.
@@ -177,19 +219,22 @@ Options
 
 .. option:: --identity-check <context> <finding> <action>
 
-    Set how to handle an earlier recording when reusing a label. The
-    context is ``plain`` for local labels containing only letters and
-    digits, ``ambiguous`` for other local labels, or ``archive`` for IDs
-    from a draft-only recording or a digest-matched link. The finding is
-    ``conflict`` or ``unverified``. The action is ``error`` (the default)
-    or ``warn``. Repeat for other combinations. The last setting for
-    each combination wins.
+    Set ``error`` or ``warn`` independently for ``conflict``, ``unverified``
+    and ``inventory``. The local contexts are ``plain`` for labels with only
+    letters and digits and ``ambiguous`` for other labels. An inventory
+    finding uses ``ambiguous`` if any incoming ID for that subject produces
+    an ambiguous label. An ID finding uses the label being checked.
 
-    This option never enables archive access. When both a cached ID and a
-    digest-matched draft ID are available, a conflict in either source
-    counts. If the draft has no matching record, the local check still
-    applies. An incomplete Git or draft inventory, invalid input, conflicts
-    within the new batch and occupied destinations still stop the command.
+    The ``archive`` context covers a failed draft listing and IDs from
+    draft-only recordings or digest-matched links. For example,
+    ``--identity-check archive inventory warn`` allows an incomplete draft
+    listing. A conflicting ID on an earlier page still stops the addition.
+    This option never enables archive requests.
+
+    Repeat for other combinations. The last setting for each combination
+    wins. When both a cached ID and a digest-matched draft ID are available,
+    a conflict in either source counts. Invalid inputs, collisions within
+    the new batch and occupied destinations still stop the command.
 
 .. option:: --invalid [fail|warn]
 
