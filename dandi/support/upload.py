@@ -82,6 +82,29 @@ def _compare(
 ) -> None:
     """Compare each distinct label once per recording, including within the batch."""
     expected: dict[tuple[str, str], dict[str, str]] = defaultdict(dict)
+    # A newer draft can occupy the exact name chosen offline, even if
+    # neither filename includes the session or sample ID.
+    for path, ids in incoming.items():
+        if path not in earlier:
+            continue
+        for field, old in earlier[path].items():
+            new = ids.get(field)
+            if (
+                field != "subject_id"
+                and isinstance(new, str)
+                and new.strip()
+                and old != new
+            ):
+                checks.record(
+                    "archive",
+                    "conflict",
+                    Path(path),
+                    field,
+                    f"Conflicting {field} at the proposed replacement path {path}. "
+                    f"The draft ID is {old!r}. The incoming ID is {new!r}. "
+                    "Check the existing recording. To keep both, rerun "
+                    f"dandi organize with --required-field {field}.",
+                )
     warned = False
     for paths, archive in ((incoming, False), (earlier, True)):
         for path, ids in paths.items():

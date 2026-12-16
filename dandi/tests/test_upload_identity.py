@@ -298,3 +298,24 @@ def test_local_unknown_does_not_waive_remote_unknown(
         check_upload_inventory(
             remote, [incoming], [("ambiguous", "unverified", "warn")], lambda *_: True
         )
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("name", ["sub-M+1.nwb", "sub-M+1_ses-2.nwb"])
+def test_same_path_new_session(
+    remote: RemoteDandiset,
+    incoming: NWBAsset,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+) -> None:
+    target = incoming.filepath.rename(incoming.filepath.with_name(name))
+    asset = NWBAsset(target, incoming.dandiset_path, "sub-M+1/" + name)
+    data = row(asset.path)
+    data["metadata"]["wasGeneratedBy"] = [dict(schemaKey="Session", identifier="1")]
+    get = Mock(return_value=page(data))
+    monkeypatch.setattr(remote.client, "get", get)
+    with pytest.raises(UploadValidationError, match="--required-field session_id"):
+        check_upload_inventory(remote, [asset], (), lambda *_: True)
+    # A skipped path is not a proposed replacement.
+    check_upload_inventory(remote, [asset], (), lambda *_: False)
+    assert get.call_count == 2
