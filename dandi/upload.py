@@ -45,11 +45,14 @@ from .files import (
     GenericAsset,
     LocalAsset,
     LocalDirectoryAsset,
+    NWBAsset,
     ZarrAsset,
 )
 from .misctypes import Digest
 from .support import pyout as pyouts
+from .support.identity import IdentityRules
 from .support.pyout import naturalsize
+from .support.upload import check_upload_inventory
 from .utils import ensure_datetime, path_is_subpath, pluralize
 from .validate._io import write_validation_jsonl
 from .validate._types import Severity
@@ -151,6 +154,7 @@ def upload(
     sync: bool | SyncMode | None = False,
     zarr_mode: ZarrMode = ZarrMode.FULL,
     validation_log_path: str | Path | None = None,
+    identity_checks: IdentityRules = (),
 ) -> None:
     if paths:
         paths = [Path(p).absolute() for p in paths]
@@ -284,6 +288,23 @@ def upload(
             allow_any_path,
         )
 
+        # Check all selected subject folders before even the Dandiset metadata
+        # can be written. Reuse exact matches and digests in the workers.
+        prior_digests: dict[str, Digest] = {}
+
+        def will_replace(asset: NWBAsset, prior: RemoteAsset) -> bool:
+            if existing in (UploadExisting.SKIP, UploadExisting.ERROR):
+                return False
+            if existing is UploadExisting.FORCE:
+                return True
+            etag = prior_digests[asset.path] = asset.get_digest()
+            replace, _ = check_replace_asset(asset, prior, existing, etag)
+            return replace
+
+        checked = check_upload_inventory(
+            remote_dandiset, selected, identity_checks, will_replace
+        )
+
         dandi_files: list[DandiFile] = []
         # Build the list step by step so as not to confuse mypy
         dandi_files.append(dandiset.metadata_file())
@@ -407,19 +428,23 @@ def upload(
                 else:
                     yield {"status": "digesting"}
                     try:
-                        file_etag = dfile.get_digest()
+                        if dfile.path in checked:
+                            checked[dfile.path].verify(dfile.filepath)
+                        file_etag = prior_digests.get(dfile.path) or dfile.get_digest()
                     except Exception as exc:
                         raise UploadError(
                             f"Failed to compute digest: {exc}. "
                             "Verify the file is readable and not corrupted."
                         )
 
-                try:
-                    extant = remote_dandiset.get_asset_by_path(dfile.path)
-                except NotFoundError:
-                    extant = None
+                if dfile.path in checked:
+                    extant = checked[dfile.path].prior
                 else:
-                    assert extant is not None
+                    try:
+                        extant = remote_dandiset.get_asset_by_path(dfile.path)
+                    except NotFoundError:
+                        extant = None
+                if extant is not None:
                     replace, out = check_replace_asset(
                         local_asset=dfile,
                         remote_asset=extant,
@@ -464,6 +489,8 @@ def upload(
                 upload_kwargs: dict = {}
                 if isinstance(dfile, ZarrAsset):
                     upload_kwargs["zarr_mode"] = zarr_mode
+                if dfile.path in checked:
+                    checked[dfile.path].verify(dfile.filepath)
                 for r in dfile.iter_upload(
                     remote_dandiset,
                     metadata,

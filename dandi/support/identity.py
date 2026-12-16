@@ -54,7 +54,7 @@ class IdentityChecks:
             if context == "archive"
             else "For a public draft, retry with --archive-lookup to check for missing paths."
         )
-        self._record(
+        self.record(
             context,
             "inventory",
             root,
@@ -84,7 +84,7 @@ class IdentityChecks:
             known = True
             if actual != expected:
                 where = "public draft" if source == "archive" else "local metadata"
-                self._record(
+                self.record(
                     source,
                     "conflict",
                     path,
@@ -107,7 +107,7 @@ class IdentityChecks:
                 "--archive-lookup can check dropped SHA-256 links."
             )
         where = str(path) if path else "the empty folder"
-        self._record(
+        self.record(
             context,
             "unverified",
             path,
@@ -117,7 +117,7 @@ class IdentityChecks:
             + detail,
         )
 
-    def _record(
+    def record(
         self, context: str, finding: str, path: Path | None, field: str, message: str
     ) -> None:
         key = (context, finding, field)
