@@ -16,6 +16,10 @@ from ..dandiset import Dandiset
 from ..exceptions import OrganizeImpossibleError
 
 
+class DraftInventoryError(OrganizeImpossibleError):
+    """The draft listing could not establish which recording paths exist."""
+
+
 def draft_identifier(root: Path) -> str:
     """Avoid sending a subject query to the wrong archive or version."""
     try:
@@ -38,7 +42,7 @@ def draft_identifier(root: Path) -> str:
             raise ValueError
         return identifier
     except (ValueError, OSError, YAMLError) as exc:
-        raise OrganizeImpossibleError(
+        raise DraftInventoryError(
             "--archive-lookup requires a public DANDI draft identifier in "
             "dandiset.yaml at the destination. Check the archive and version."
         ) from exc
@@ -49,9 +53,9 @@ def draft_recordings(identifier: str, label: str) -> Iterator[tuple[str, dict | 
     # The Archive glob is case-insensitive. Each '+' could have been a literal
     # plus, a hyphen, or punctuation retained by an older organizer.
     if not label.strip("+"):
-        raise OrganizeImpossibleError(
+        raise DraftInventoryError(
             f"Cannot narrow the draft search for sub-{label}. "
-            "Organize against a complete local Dandiset instead."
+            "Use a more specific subject ID."
         )
     pattern = "sub-" + re.sub(r"\++", "*", label) + "/*.nwb"
     url = (
@@ -100,10 +104,9 @@ def draft_recordings(identifier: str, label: str) -> Iterator[tuple[str, dict | 
             ) != sorted(params.items()):
                 raise ValueError("Unexpected next page")
     except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
-        raise OrganizeImpossibleError(
+        raise DraftInventoryError(
             f"Cannot check the public draft of Dandiset {identifier} for sub-{label} "
-            f"({exc}). Retry or organize against an up-to-date local copy "
-            "without --archive-lookup."
+            f"({exc})."
         ) from exc
 
 

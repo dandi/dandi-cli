@@ -118,6 +118,10 @@ def test_warning_does_not_enable_lookup_or_disable_other_checks(
         "warn",
     ]
     result = CliRunner().invoke(organize, [*args, str(incoming)])
+    assert result.exit_code == 1
+    assert "[ambiguous inventory]" in result.output + str(result.exception)
+    args += ["--identity-check", "ambiguous", "inventory", "warn"]
+    result = CliRunner().invoke(organize, [*args, str(incoming)])
     assert result.exit_code == 0, (result.exception, result.output)
     assert "[ambiguous unverified]" in caplog.text
     assert "not checked" in caplog.text

@@ -931,6 +931,10 @@ def test_organize_required_field(
             "--dandiset-path",
             str(tmp_path),
             "--required-field=session_id",
+            "--identity-check",
+            "ambiguous",
+            "inventory",
+            "warn",
             str(simple2_nwb),
         ],
     )
@@ -971,7 +975,18 @@ def test_organize_dotted_session(
         )
     result = CliRunner().invoke(
         organize,
-        ["-d", str(root), "-f", "copy", "--required-field=session_id", str(incoming)],
+        [
+            "-d",
+            str(root),
+            "-f",
+            "copy",
+            "--required-field=session_id",
+            "--identity-check",
+            "ambiguous",
+            "inventory",
+            "warn",
+            str(incoming),
+        ],
     )
     if session == "day.1":
         assert result.exit_code == 0, (result.output, result.exception)

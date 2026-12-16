@@ -28,12 +28,13 @@ import uuid
 import ruamel.yaml
 
 from . import get_logger
-from .consts import NWB_ID_FIELDS, dandi_layout_fields
+from .consts import NWB_ID_FIELDS, dandi_layout_fields, dandiset_metadata_file
 from .dandiset import Dandiset
 from .exceptions import OrganizeImpossibleError
-from .support.git_inventory import tracked_nwb_paths
+from .support.git_inventory import git_inventory
 from .support.identity import IdentityChecks, IdentityRules
 from .support.organize import (
+    DraftInventoryError,
     draft_identifier,
     draft_identity,
     draft_recordings,
@@ -180,7 +181,7 @@ def create_unique_filenames_from_metadata(
     existing_labels: _ExistingLabels | None = None,
     lookup: Callable[[Path], dict] | None = None,
     *,
-    identity_checks: IdentityRules = (),
+    identity_checks: IdentityRules | IdentityChecks = (),
     draft_ids: dict[Path, dict] | None = None,
 ) -> list[dict]:
     """Create unique filenames given metadata
@@ -592,13 +593,15 @@ def get_existing_labels(dandiset_path: AnyPath) -> _ExistingLabels:
     root = Path(dandiset_path)
     if not root.is_dir():
         return labels
-    for subdir in root.glob("sub-*"):
-        if not subdir.is_dir():
+    # glob() can silently omit a subtree when listing it fails.
+    for subdir in root.iterdir():
+        if not subdir.name.startswith("sub-") or not subdir.is_dir():
             continue
         subject = subdir.name[len("sub-") :]
         labels["sub", None].setdefault(subject, set())
-        for f in subdir.glob("*.nwb"):
-            _register_recording(labels, subject, f.absolute())
+        for f in subdir.iterdir():
+            if f.name.endswith(".nwb"):
+                _register_recording(labels, subject, f.absolute())
     return labels
 
 
@@ -653,11 +656,10 @@ def _verify_supplied_ids(metadata: list[dict]) -> None:
 
 
 def _include_draft_recordings(
-    root: Path, subjects: set[str], labels: _ExistingLabels
-) -> dict[Path, dict]:
-    """Include missing draft paths in the same label checks as local recordings."""
+    root: Path, subjects: set[str], labels: _ExistingLabels, evidence: dict[Path, dict]
+) -> None:
+    """Retain evidence from completed pages even if a later page fails."""
     identifier = draft_identifier(root)
-    evidence: dict[Path, dict] = {}
     warned = False
     folders: dict[str, set[str]] = defaultdict(set)
     for existing in labels.get(("sub", None), {}):
@@ -690,11 +692,10 @@ def _include_draft_recordings(
                 continue
             if not local and not warned:
                 lgr.warning(
-                    "This destination is missing recordings from the public draft of "
-                    "Dandiset %s, including %s. Checking them requires archive requests. "
-                    "To avoid extra requests, organize future additions against an "
-                    "up-to-date local copy of the original Dandiset. With a complete, "
-                    "readable copy, omit --archive-lookup.",
+                    "This local Dandiset is missing recordings from the public draft of "
+                    "Dandiset %s, including %s. Checking these paths requires archive "
+                    "requests. For future additions, use an up-to-date checkout of the "
+                    "original Dandiset. Git-annex content can remain dropped.",
                     identifier,
                     relative,
                 )
@@ -719,7 +720,103 @@ def _include_draft_recordings(
                 )
             _register_recording(labels, subject, path)
             evidence[path] = identity
-    return evidence
+
+
+def _local_snapshot(root: Path) -> bool:
+    """A Git commit can describe a local project, never the current public draft."""
+    if op.lexists(root / ".dandi"):
+        return False
+    if not op.lexists(root / dandiset_metadata_file):
+        return True
+    try:
+        # An empty YAML mapping is also used as a local project placeholder.
+        return Dandiset(root).metadata == {}
+    except (OSError, ValueError, ruamel.yaml.error.YAMLError):
+        return False
+
+
+def _check_inventory(
+    root: Path, metadata: list[dict], labels: _ExistingLabels, checks: IdentityChecks
+) -> None:
+    """Require path coverage separately from evidence about known recordings."""
+    contexts: dict[str, str] = {}
+    spellings: dict[str, str] = {}
+    for row in metadata:
+        spelling = _sanitize_label(str(row["subject_id"]))
+        subject = spelling.lower()
+        spellings.setdefault(subject, spelling)
+        if any(
+            "+" in _sanitize_label(str(row[field]))
+            for field in NWB_ID_FIELDS
+            if not is_undefined(row.get(field))
+        ):
+            contexts[subject] = "ambiguous"
+        else:
+            contexts.setdefault(subject, "plain")
+    if not contexts:
+        return
+
+    try:
+        snapshot = git_inventory(root)
+    except OrganizeImpossibleError as exc:
+        for context in sorted(set(contexts.values())):
+            checks.inventory(context, root, str(exc))
+        snapshot = None
+
+    if snapshot:
+        for relative in sorted(snapshot.paths):
+            folder, _, name = relative.partition("/")
+            subject = folder.removeprefix("sub-")
+            key = _sanitize_label(subject).lower()
+            if key not in contexts:
+                continue
+            path = root / folder / name
+            if path not in labels["sub", None].get(subject, ()):
+                checks.inventory(
+                    contexts[key],
+                    root,
+                    f"The recording {relative} is tracked by Git but missing from this checkout. "
+                    "Restore the path or commit its removal if intentional.",
+                )
+                # A draft cannot establish that a missing local version matches
+                # the one uploaded. Keep the path reserved even in warning mode.
+                _register_recording(labels, subject, path)
+            elif relative in snapshot.unresolved:
+                checks.inventory(
+                    contexts[key],
+                    root,
+                    f"Git has unresolved changes for {relative}. "
+                    "Check for a staged removal or merge conflict before organizing.",
+                )
+
+    if checks.blocked():
+        checks.draft = None
+        return
+    if checks.draft is not None:
+        try:
+            _include_draft_recordings(root, set(contexts), labels, checks.draft)
+        except DraftInventoryError as exc:
+            checks.inventory("archive", root, str(exc))
+        return
+
+    if snapshot is None or not root.exists() or not any(root.iterdir()):
+        return
+    if snapshot.committed and _local_snapshot(root):
+        return
+    for subject, context in contexts.items():
+        if context == "plain" and (context, "inventory") not in checks.actions:
+            continue
+        reason = (
+            "A Git snapshot cannot establish which paths are in the current public draft."
+            if snapshot.committed
+            else "Local files alone cannot show whether a recording or folder is missing. "
+            "For an unregistered project, verify the paths and commit them to Git."
+        )
+        checks.inventory(
+            context,
+            root,
+            f"Cannot account for all paths for sub-{spellings[subject]}. {reason}",
+        )
 
 
 def _assign_labels(
@@ -727,7 +824,7 @@ def _assign_labels(
     existing_labels: _ExistingLabels,
     lookup: Callable[[Path], dict] | None = None,
     *,
-    identity_checks: IdentityRules = (),
+    identity_checks: IdentityRules | IdentityChecks = (),
     draft_ids: dict[Path, dict] | None = None,
 ) -> None:
     """Replace the values of the `LABEL_FIELDS` in the records with BIDS labels
@@ -746,7 +843,11 @@ def _assign_labels(
       and which collide on case-insensitive file systems).  Subject labels must
       be unique within the Dandiset, other labels within a subject.
     """
-    checks = IdentityChecks(identity_checks, draft_ids)
+    checks = (
+        identity_checks
+        if isinstance(identity_checks, IdentityChecks)
+        else IdentityChecks(identity_checks, draft_ids)
+    )
     existing_by_key: dict[_LabelScope, dict[str, set[str]]] = {}
     for key, recordings in existing_labels.items():
         existing_by_key[key] = defaultdict(set)
@@ -1432,31 +1533,11 @@ def organize(
     if from_export:
         _verify_supplied_ids(metadata)
 
-    if not op.lexists(dandiset_path):
-        act(os.makedirs, dandiset_path)
-
-    if files_mode is FileOperationMode.AUTO:
-        files_mode = detect_link_type(link_test_file, dandiset_path)
-
     root = Path(dandiset_path).absolute()
-
-    labels = get_existing_labels(root)
     archive: dict[Path, dict] = {}
-    subjects = {_sanitize_label(str(row["subject_id"])).lower() for row in metadata}
-    if subjects:
-        for relative in tracked_nwb_paths(root):
-            folder, _, name = relative.partition("/")
-            subject = folder.removeprefix("sub-")
-            if _sanitize_label(subject).lower() not in subjects:
-                continue
-            if root / folder / name not in labels["sub", None].get(subject, ()):
-                raise OrganizeImpossibleError(
-                    f"The recording {relative} is tracked by Git but missing from this checkout. "
-                    "Restore the path or stage its removal if you deleted it intentionally. "
-                    "You can leave git-annex content dropped."
-                )
-        if archive_lookup:
-            archive = _include_draft_recordings(root, subjects, labels)
+    checks = IdentityChecks(identity_checks, archive if archive_lookup else None)
+    labels = get_existing_labels(root)
+    _check_inventory(root, metadata, labels, checks)
 
     @cache
     def lookup(path: Path) -> dict:
@@ -1479,8 +1560,7 @@ def organize(
         required_fields=required_fields,
         existing_labels=labels,
         lookup=lookup,
-        identity_checks=identity_checks,
-        draft_ids=archive if archive_lookup else None,
+        identity_checks=checks,
     )
 
     _distinguish_existing_sessions(root, metadata, originals, lookup, archive)
@@ -1539,6 +1619,12 @@ def organize(
                 f"{e['dandi_path']} already exists in the public draft. "
                 "Check the original Dandiset before adding files."
             )
+        if root / e["dandi_path"] in labels.get(("sub", None), {}).get(
+            e["subject_id"], ()
+        ) and not op.lexists(dandi_fullpath):
+            raise OrganizeImpossibleError(
+                f"{e['dandi_path']} is already tracked by Git. Restore the missing path."
+            )
         if op.lexists(dandi_fullpath):
             # It might be the same file, then we would not complain
             if not (
@@ -1559,6 +1645,12 @@ def organize(
             "Check for duplicate recordings and verify the session IDs. "
             "Use --required-field to include a distinguishing field."
         )
+
+    # Do not create the destination or even probe link support before the checks.
+    if not op.lexists(dandiset_path):
+        act(os.makedirs, dandiset_path)
+    if files_mode is FileOperationMode.AUTO:
+        files_mode = detect_link_type(link_test_file, dandiset_path)
 
     # we should take additional care about paths if both top_path and
     # provided paths are relative

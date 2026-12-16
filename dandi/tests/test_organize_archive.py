@@ -93,7 +93,8 @@ def test_missing_subject_folder(
     assert draft.call_count == 1
     assert caplog.text.count("missing recordings") == 1
     assert "Dandiset 000001" in caplog.text
-    assert "up-to-date local copy" in caplog.text
+    assert "up-to-date checkout" in caplog.text
+    assert "Git-annex content can remain dropped" in caplog.text
     if conflict:
         assert result.exit_code == 1
         assert "subject_id" in result.output + str(result.exception)

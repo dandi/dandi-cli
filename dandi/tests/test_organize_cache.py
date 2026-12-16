@@ -28,6 +28,10 @@ def _run(root: Path, mode: str, source: Path, *extra: str) -> None:
             "-f",
             mode,
             "--required-field=session_id",
+            "--identity-check",
+            "ambiguous",
+            "inventory",
+            "warn",
             *extra,
             str(source),
         ],
@@ -334,7 +338,18 @@ def test_organize_dropped_annex(
     )
     result = CliRunner().invoke(
         organize,
-        ["-d", str(root), "-f", "copy", "--required-field=session_id", str(new)],
+        [
+            "-d",
+            str(root),
+            "-f",
+            "copy",
+            "--required-field=session_id",
+            "--identity-check",
+            "ambiguous",
+            "inventory",
+            "warn",
+            str(new),
+        ],
     )
     assert (result.exit_code == 0) is accepted, (result.output, result.exception)
     assert path.is_symlink()

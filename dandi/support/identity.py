@@ -11,13 +11,13 @@ from ..exceptions import OrganizeImpossibleError
 lgr = logging.getLogger(__name__)
 
 IDENTITY_CONTEXTS = ("plain", "ambiguous", "archive")
-IDENTITY_FINDINGS = ("conflict", "unverified")
+IDENTITY_FINDINGS = ("conflict", "unverified", "inventory")
 IDENTITY_ACTIONS = ("error", "warn")
 IdentityRules = Sequence[tuple[str, str, str]]
 
 
 class IdentityError(OrganizeImpossibleError):
-    """An earlier ID conflicts with the new one or cannot be established."""
+    """An earlier ID conflicts, or evidence about IDs or paths is incomplete."""
 
     def __init__(
         self, context: str, finding: str, path: Path | None, field: str, message: str
@@ -46,6 +46,22 @@ class IdentityChecks:
                 )
             self.actions[context, finding] = action
         self.problems: dict[tuple[str, str, str], IdentityError] = {}
+
+    def inventory(self, context: str, root: Path, reason: str) -> None:
+        """Do not infer completeness from the absence of an ID conflict."""
+        advice = (
+            "Check the draft identifier and connection before retrying --archive-lookup."
+            if context == "archive"
+            else "For a public draft, retry with --archive-lookup to check for missing paths."
+        )
+        self._record(
+            context,
+            "inventory",
+            root,
+            "paths",
+            f"Insufficient inventory evidence for {root}. {reason} "
+            f"{advice} Git-annex content can remain dropped.",
+        )
 
     def compare(
         self,
@@ -108,16 +124,25 @@ class IdentityChecks:
         if key not in self.problems:
             self.problems[key] = IdentityError(context, finding, path, field, message)
 
+    def _blocks(self, problem: IdentityError) -> bool:
+        return self.actions.get((problem.context, problem.finding), "error") == "error"
+
+    def blocked(self) -> bool:
+        """Skip remote work on a hard local failure, but finish local ID checks."""
+        return any(self._blocks(problem) for problem in self.problems.values())
+
     def finish(self) -> None:
         # Do not let an unreadable file hide a confirmed conflict later in the folder.
         errors = []
         for problem in self.problems.values():
-            if self.actions.get((problem.context, problem.finding)) == "warn":
-                lgr.warning("%s", problem)
-            else:
+            if self._blocks(problem):
                 errors.append(problem)
+            else:
+                lgr.warning("%s", problem)
         if errors:
-            errors.sort(key=lambda p: p.finding != "conflict")
+            errors.sort(
+                key=lambda p: ("conflict", "inventory", "unverified").index(p.finding)
+            )
             first = errors[0]
             if len(errors) > 1:
                 first.args = ("\n".join(map(str, errors)),)

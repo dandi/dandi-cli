@@ -62,6 +62,8 @@ def test_missing_tracked_recording(
         "requests.get", lambda *a, **kw: pytest.fail("Unexpected archive lookup")
     )
     flags = ["--archive-lookup"] if case == "deleted" else []
+    if case == "unrelated":
+        flags.extend(["--identity-check", "ambiguous", "inventory", "warn"])
     result = CliRunner().invoke(
         organize, ["-f", "copy", "-d", str(root), *flags, str(incoming)]
     )

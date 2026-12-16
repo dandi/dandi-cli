@@ -89,11 +89,14 @@ from ..support.identity import (
         click.Choice(IDENTITY_FINDINGS),
         click.Choice(IDENTITY_ACTIONS),
     ),
-    help="Choose error (default) or warn for a conflict or an unverified ID. "
-    "Use plain for local labels with only letters and digits, ambiguous for "
-    "other local labels, or archive for public draft evidence. Repeat as needed. "
-    "For example, --identity-check plain unverified warn allows missing local IDs "
-    "in plain folders. Warnings allow placement and can mix different IDs.",
+    help="Choose error (default) or warn for each finding. A conflict means IDs "
+    "differ, unverified means an ID is unknown, and inventory means recording "
+    "paths may be missing. Use plain for local labels with only letters and "
+    "digits, ambiguous for other local labels, or archive for draft evidence. "
+    "Ambiguous additions to existing Dandisets require a complete inventory. "
+    "Use --archive-lookup for a public draft. Add --identity-check plain "
+    "inventory error to require completeness for plain additions too. "
+    "Repeat as needed. Warnings allow placement and can mix different IDs.",
 )
 @devel_debug_option()
 @map_to_click_exceptions

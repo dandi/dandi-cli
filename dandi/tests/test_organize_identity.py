@@ -27,6 +27,10 @@ def _organize(root: Path, *paths: Path) -> Result:
             "--dandiset-path",
             str(root),
             "--required-field=session_id",
+            "--identity-check",
+            "ambiguous",
+            "inventory",
+            "warn",
             *map(str, paths),
         ],
     )
@@ -267,7 +271,20 @@ def test_incremental_session_default(
 
     monkeypatch.setattr("dandi.metadata.nwb.get_metadata", counted)
     mode = "dry" if case == "dry" else "copy"
-    result = CliRunner().invoke(organize, ["-f", mode, "-d", str(root), str(incoming)])
+    result = CliRunner().invoke(
+        organize,
+        [
+            "-f",
+            mode,
+            "-d",
+            str(root),
+            "--identity-check",
+            "ambiguous",
+            "inventory",
+            "warn",
+            str(incoming),
+        ],
+    )
     assert reads.count(earlier) == 1
     assert {path: path.read_bytes() for path, _ in pairs} == before
     if case in {"distinct", "dry"}:
