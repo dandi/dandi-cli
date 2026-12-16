@@ -62,7 +62,9 @@ def test_incremental_subject_identity(
         make_nwb_file(
             path,
             subject=Subject(subject_id=subject),
-            **dict(simple1_nwb_metadata, session_id=session, identifier=session),
+            **dict[str, Any](
+                simple1_nwb_metadata, session_id=session, identifier=session
+            ),
         )
 
     # Establish the expected identity decision with both records available.
@@ -119,7 +121,7 @@ def test_unavailable_recording_requires_identity_evidence(
     make_nwb_file(
         new,
         subject=Subject(subject_id="A_B"),
-        **dict(simple1_nwb_metadata, session_id="2"),
+        **dict[str, Any](simple1_nwb_metadata, session_id="2"),
     )
     result = _organize(root, new)
     assert set(root.rglob("*.nwb")) == {old}, "Ambiguous assignment was written"
@@ -153,14 +155,14 @@ def test_organize_lookup(
         make_nwb_file(
             old,
             subject=Subject(subject_id=subject),
-            **dict(simple1_nwb_metadata, session_id="1", identifier="1"),
+            **dict[str, Any](simple1_nwb_metadata, session_id="1", identifier="1"),
         )
     else:
         old.symlink_to(root / ".git/annex/objects/XX/YY" / key / key)
     make_nwb_file(
         new,
         subject=Subject(subject_id=subject),
-        **dict(simple1_nwb_metadata, session_id="2", identifier="2"),
+        **dict[str, Any](simple1_nwb_metadata, session_id="2", identifier="2"),
     )
     calls = []
 

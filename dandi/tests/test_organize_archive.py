@@ -67,7 +67,7 @@ def _add(
         make_nwb_file(
             new,
             subject=Subject(subject_id=subject),
-            **dict(metadata, session_id=session, identifier=str(i)),
+            **dict[str, Any](metadata, session_id=session, identifier=str(i)),
         )
         args.append(str(new))
     return CliRunner().invoke(organize, args)
@@ -117,7 +117,7 @@ def test_omitted_recording_in_readable_folder(
     make_nwb_file(
         old,
         subject=Subject(subject_id="A_B"),
-        **dict(simple1_nwb_metadata, session_id="1"),
+        **dict[str, Any](simple1_nwb_metadata, session_id="1"),
     )
     prior = old.read_bytes()
     draft.return_value = _response(
@@ -333,7 +333,7 @@ def test_draft_metadata_only_needed_for_unavailable_files(
     make_nwb_file(
         root / rel,
         subject=Subject(subject_id="A_B"),
-        **dict(simple1_nwb_metadata, session_id="1"),
+        **dict[str, Any](simple1_nwb_metadata, session_id="1"),
     )
     draft.return_value = _response(
         dict(path=rel),

@@ -41,7 +41,7 @@ def recording(tmp_path: Path, simple1_nwb_metadata: dict[str, Any]) -> Path:
     make_nwb_file(
         source,
         subject=Subject(subject_id="A_B"),
-        **dict(simple1_nwb_metadata, session_id="day_1"),
+        **dict[str, Any](simple1_nwb_metadata, session_id="day_1"),
     )
     return source
 
@@ -60,7 +60,7 @@ def test_organize_primes_original_metadata(
     make_nwb_file(
         incoming,
         subject=Subject(subject_id="A_B"),
-        **dict(simple1_nwb_metadata, session_id="day_2"),
+        **dict[str, Any](simple1_nwb_metadata, session_id="day_2"),
     )
     if mode == "fresh-copy":
         # Like GNU cp without --preserve, use a new modification time.
@@ -185,7 +185,7 @@ def test_changed_file_after_export(
     make_nwb_file(
         recording,
         subject=Subject(subject_id="A_B"),
-        **dict(simple1_nwb_metadata, session_id="day_2"),
+        **dict[str, Any](simple1_nwb_metadata, session_id="day_2"),
     )
     supplied = recording.with_suffix(".json")
     rows = [_export_row(old), dict(_export_row(recording), session_id="day_2")]

@@ -919,7 +919,9 @@ def test_organize_required_field(
         make_nwb_file(
             legacy,
             subject=Subject(subject_id="mouse001"),
-            **dict(simple1_nwb_metadata, identifier="previous", session_id=existing),
+            **dict[str, Any](
+                simple1_nwb_metadata, identifier="previous", session_id=existing
+            ),
         )
     r = CliRunner().invoke(
         organize,
@@ -963,7 +965,9 @@ def test_organize_dotted_session(
         make_nwb_file(
             path,
             subject=Subject(subject_id="X"),
-            **dict(simple1_nwb_metadata, identifier=path.stem, session_id=value),
+            **dict[str, Any](
+                simple1_nwb_metadata, identifier=path.stem, session_id=value
+            ),
         )
     result = CliRunner().invoke(
         organize,
