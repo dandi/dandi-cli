@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 import re
 
@@ -50,6 +50,28 @@ def draft_identifier(root: Path) -> str:
 
 def draft_recordings(identifier: str, label: str) -> Iterator[tuple[str, dict | None]]:
     """List a subject's possible spellings without fetching individual assets."""
+    url = (
+        f"{known_instances['dandi'].api}/dandisets/{identifier}/versions/draft/assets/"
+    )
+
+    def fetch(params: dict[str, str]) -> requests.Response:
+        return requests.get(url, params=params, timeout=10, allow_redirects=False)
+
+    for row in checked_draft_assets(url, identifier, label, fetch):
+        yield row["path"], row.get("metadata")
+
+
+def checked_draft_assets(
+    url: str,
+    identifier: str,
+    label: str,
+    fetch: Callable[[dict[str, str]], requests.Response],
+) -> Iterator[dict]:
+    """Check the count, paths and pagination of a subject listing.
+
+    The caller chooses the transport. Organize uses a public endpoint only
+    with explicit consent. Upload uses the authenticated target instance.
+    """
     # The Archive glob is case-insensitive. Each '+' could have been a literal
     # plus, a hyphen, or punctuation retained by an older organizer.
     if not label.strip("+"):
@@ -58,17 +80,12 @@ def draft_recordings(identifier: str, label: str) -> Iterator[tuple[str, dict | 
             "Use a more specific subject ID."
         )
     pattern = "sub-" + re.sub(r"\++", "*", label) + "/*.nwb"
-    url = (
-        f"{known_instances['dandi'].api}/dandisets/{identifier}/versions/draft/assets/"
-    )
     params = dict(glob=pattern, metadata="true", order="path", page_size="1000")
     seen: set[str] = set()
     page = 1
     try:
         while True:
-            response = requests.get(
-                url, params=params, timeout=10, allow_redirects=False
-            )
+            response = fetch(params)
             response.raise_for_status()
             if response.status_code != 200:
                 raise ValueError(f"Unexpected response status {response.status_code}")
@@ -88,7 +105,7 @@ def draft_recordings(identifier: str, label: str) -> Iterator[tuple[str, dict | 
                 if not isinstance(path, str) or path in seen:
                     raise ValueError("Invalid or duplicate asset path")
                 seen.add(path)
-                yield path, row.get("metadata")
+                yield row
             if data["next"] is None:
                 if len(seen) != count:
                     raise ValueError("Incomplete asset list")
@@ -105,7 +122,7 @@ def draft_recordings(identifier: str, label: str) -> Iterator[tuple[str, dict | 
                 raise ValueError("Unexpected next page")
     except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
         raise DraftInventoryError(
-            f"Cannot check the public draft of Dandiset {identifier} for sub-{label} "
+            f"Cannot check the draft of Dandiset {identifier} for sub-{label} "
             f"({exc})."
         ) from exc
 
