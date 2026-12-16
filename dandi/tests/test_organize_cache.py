@@ -348,8 +348,9 @@ def test_export_derives_session_from_current_time(
 ) -> None:
     root = tmp_path / "organized"
     source = tmp_path / "source.nwb"
-    simple1_nwb_metadata.pop("session_id", None)
-    make_nwb_file(source, subject=Subject(subject_id="A_B"), **simple1_nwb_metadata)
+    metadata = simple1_nwb_metadata.copy()
+    metadata.pop("session_id", None)
+    make_nwb_file(source, subject=Subject(subject_id="A_B"), **metadata)
     row = _export_row(source)
     row.pop("session_id")
     if exported_time:
