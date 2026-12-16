@@ -67,6 +67,18 @@ It uses the local metadata cache and reads the file on a cache miss.
 If a file is unreadable or an ID differs, the command stops before
 organizing any files. Restore the files and regenerate the export.
 
+Adding a second session
+-----------------------
+
+If the first recording is named ``sub-X/sub-X.nwb``, a second recording
+for the same subject could get the same name. When the two recordings
+have distinct, explicit session IDs, the organizer adds the session label
+to the new name, for example ``sub-X/sub-X_ses-2.nwb``. It leaves the first
+file in place. If the IDs are missing, disagree across sources, or would
+produce the same label, the organizer stops. It also stops if the new
+path is taken. Use ``--required-field session_id`` from the first addition
+to include the session in every name.
+
 When an ID check fails
 ----------------------
 

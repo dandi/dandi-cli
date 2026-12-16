@@ -1142,6 +1142,55 @@ def _get_non_unique_paths(metadata):
     return non_unique
 
 
+def _distinguish_existing_sessions(
+    root: Path,
+    metadata: list[dict],
+    originals: dict[str, dict],
+    lookup: Callable[[Path], dict],
+    archive: dict[Path, dict],
+) -> None:
+    """Name a later session without changing an existing sessionless filename."""
+    changed = False
+    for row in metadata:
+        incoming = originals[row["path"]]
+        session = incoming.get("session_id")
+        if not isinstance(session, str) or not session.strip():
+            continue
+        if "ses" in _get_entities(row["dandi_filename"]):
+            continue
+        target = root / row["dandi_path"]
+        if target not in archive and not op.lexists(target):
+            continue
+        if op.realpath(target) == op.realpath(row["path"]):
+            continue
+
+        # A warning about questionable evidence must not justify selecting
+        # a new path. Require one explicit, distinct earlier session.
+        evidence = [md for md in (lookup(target), archive.get(target)) if md]
+        if not evidence or any(
+            md.get("subject_id") != incoming["subject_id"] for md in evidence
+        ):
+            continue
+        prior = evidence[0].get("session_id")
+        if (
+            not isinstance(prior, str)
+            or not prior.strip()
+            or any(md.get("session_id") != prior for md in evidence)
+            or _sanitize_label(prior).lower() == _sanitize_label(session).lower()
+        ):
+            continue
+        row.setdefault("_required_if_not_empty", []).append("session_id")
+        changed = True
+
+    if changed:
+        _assign_dandi_names(metadata)
+        if duplicates := _get_non_unique_paths(metadata):
+            raise OrganizeImpossibleError(
+                f"Adding session IDs would create duplicate paths: {list(duplicates)}. "
+                "Check the input metadata before organizing."
+            )
+
+
 def detect_link_type(srcfile: AnyPath, destdir: AnyPath) -> FileOperationMode:
     """
     Determine what type of links the filesystem will let us make from the file
@@ -1387,6 +1436,7 @@ def organize(
         if archive_lookup:
             archive = _include_draft_recordings(root, subjects, labels)
 
+    @cache
     def lookup(path: Path) -> dict:
         # Avoid heavy import by importing within function:
         from .metadata.nwb import get_cached_annex_ids, get_metadata
@@ -1410,6 +1460,8 @@ def organize(
         identity_checks=identity_checks,
         draft_ids=archive if archive_lookup else None,
     )
+
+    _distinguish_existing_sessions(root, metadata, originals, lookup, archive)
 
     # update metadata with external_file information:
     external_files_missing_in_nwbfiles = [
@@ -1477,13 +1529,13 @@ def organize(
             # May be we should RF so the actual loop below would be first done
             # "dry", collect info on what is actually to be done, and then we would complain here
     if existing:
-        raise AssertionError(
-            "%d paths already exist: %s%s.  Remove them first."
-            % (
-                len(existing),
-                ", ".join(existing[:5]),
-                " and more" if len(existing) > 5 else "",
-            )
+        examples = ", ".join(existing[:5])
+        if len(existing) > 5:
+            examples += " and more"
+        raise OrganizeImpossibleError(
+            f"Cannot place recordings at occupied paths: {examples}. "
+            "Check for duplicate recordings and verify the session IDs. "
+            "Use --required-field to include a distinguishing field."
         )
 
     # we should take additional care about paths if both top_path and

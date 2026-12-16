@@ -220,3 +220,62 @@ def test_organize_lookup(
         message = result.output + str(result.exception)
         assert ("public draft" if case == "offline" else "subject_id") in message
         assert set(root.rglob("*.nwb")) == {old}
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("subject,label", [("X", "X"), ("X_Y", "X+Y"), ("X_Y", "X-Y")])
+@pytest.mark.parametrize(
+    "case", ["distinct", "same", "unavailable", "alias", "occupied", "dry"]
+)
+def test_incremental_session_default(
+    tmp_path: Path,
+    simple1_nwb_metadata: dict[str, Any],
+    subject: str,
+    label: str,
+    case: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "dataset"
+    folder = root / f"sub-{label}"
+    folder.mkdir(parents=True)
+    (root / dandiset_metadata_file).write_text("{}\n")
+    earlier = folder / f"sub-{label}.nwb"
+    incoming = tmp_path / "incoming.nwb"
+    destination = folder / f"sub-{label}_ses-day+2.nwb"
+    prior_id = {"same": "day_2", "unavailable": None, "alias": "day-2"}.get(
+        case, "first"
+    )
+    pairs = [(earlier, prior_id), (incoming, "day_2")]
+    if case == "occupied":
+        pairs.append((destination, "day_2"))
+    for path, session in pairs:
+        make_nwb_file(
+            path,
+            subject=Subject(subject_id=subject),
+            **dict[str, Any](
+                simple1_nwb_metadata, session_id=session, identifier=path.name
+            ),
+        )
+    before = {path: path.read_bytes() for path, _ in pairs}
+    reads = []
+
+    def counted(path: Path) -> dict:
+        reads.append(Path(path))
+        return get_metadata(path)
+
+    monkeypatch.setattr("dandi.metadata.nwb.get_metadata", counted)
+    mode = "dry" if case == "dry" else "copy"
+    result = CliRunner().invoke(organize, ["-f", mode, "-d", str(root), str(incoming)])
+    assert reads.count(earlier) == 1
+    assert {path: path.read_bytes() for path, _ in pairs} == before
+    if case in {"distinct", "dry"}:
+        assert result.exit_code == 0, (result.exception, result.output)
+        if case == "dry":
+            assert destination.name in result.output
+            assert not destination.exists()
+        else:
+            assert destination.read_bytes() == before[incoming]
+    else:
+        assert result.exit_code == 1, result.output
+        assert "occupied" in result.output + str(result.exception)
+        assert set(folder.iterdir()) == set(before) - {incoming}
