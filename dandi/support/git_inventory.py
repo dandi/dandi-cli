@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-import logging
 import os
 from pathlib import Path
 import subprocess
 
-lgr = logging.getLogger(__name__)
+from ..exceptions import OrganizeImpossibleError
 
 
 def tracked_nwb_paths(root: Path) -> Iterator[str]:
@@ -40,8 +39,11 @@ def tracked_nwb_paths(root: Path) -> Iterator[str]:
             stderr=subprocess.PIPE,
         )
     except (OSError, subprocess.CalledProcessError) as exc:
-        lgr.warning("Cannot check Git for missing recordings under %s: %s", root, exc)
-        return
+        raise OrganizeImpossibleError(
+            f"Cannot check Git for missing recordings under {root} ({exc}). "
+            "Check that Git is installed and that git ls-files works in this "
+            "checkout, or organize against a complete local copy."
+        ) from exc
     for path in paths.split(b"\0"):
         if path:
             yield os.fsdecode(path)

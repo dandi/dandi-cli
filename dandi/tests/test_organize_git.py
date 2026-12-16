@@ -14,6 +14,7 @@ import pytest
 
 from ..cli.cmd_organize import organize
 from ..consts import dandiset_metadata_file
+from ..exceptions import OrganizeImpossibleError
 from ..pynwb_utils import make_nwb_file
 from ..support.git_inventory import tracked_nwb_paths
 
@@ -82,5 +83,29 @@ def test_git_optional(
     assert "Cannot check Git" not in caplog.text
     (tmp_path / ".git").mkdir()
     (tmp_path / ".git/index").touch()
-    assert not list(tracked_nwb_paths(tmp_path))
-    assert "Cannot check Git" in caplog.text
+    with pytest.raises(OrganizeImpossibleError, match="Cannot check Git.*git ls-files"):
+        list(tracked_nwb_paths(tmp_path))
+
+
+@pytest.mark.ai_generated
+def test_unreadable_index_stops_before_archive_or_move(
+    tmp_path: Path,
+    simple1_nwb_metadata: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "dataset"
+    (root / ".git").mkdir(parents=True)
+    (root / ".git/index").write_bytes(b"corrupt")
+    (root / dandiset_metadata_file).write_text("identifier: DANDI:000001\n")
+    incoming = tmp_path / "input.nwb"
+    make_nwb_file(incoming, subject=Subject(subject_id="A_B"), **simple1_nwb_metadata)
+    monkeypatch.setattr(
+        "requests.get", lambda *a, **kw: pytest.fail("Unexpected request")
+    )
+    result = CliRunner().invoke(
+        organize, ["-f", "move", "--archive-lookup", "-d", str(root), str(incoming)]
+    )
+    assert result.exit_code == 1
+    assert "Cannot check Git" in result.output + str(result.exception)
+    assert incoming.is_file()
+    assert not list(root.rglob("*.nwb"))
