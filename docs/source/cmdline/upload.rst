@@ -1,3 +1,5 @@
+.. _dandi_upload:
+
 :program:`dandi upload`
 =======================
 
@@ -20,6 +22,46 @@ By default, all :file:`*.nwb`, :file:`*.zarr`, and :file:`*.ngff` assets in the
 Dandiset (ignoring directories starting with a period) will be considered for
 the upload.  You can point to specific files you would like to validate and
 have uploaded.
+
+Checking the current draft
+--------------------------
+
+Someone else can add a recording to the draft after you organize your files
+offline. Before writing any assets or Dandiset metadata, the uploader
+checks the current draft for the subjects you selected. It uses the
+authenticated connection to the target archive. This check is automatic
+during upload. The :ref:`dandi_organize` command can still work offline.
+
+For example, to add two new sessions while earlier git-annex content
+remains dropped, select the two new files explicitly::
+
+    dandi upload sub-X/sub-X_ses-2.nwb sub-X/sub-X_ses-3.nwb
+
+Each file selected for upload needs its content available locally.
+The uploader checks ordinary NWB files directly inside top-level
+``sub-*`` folders. BIDS datasets, nested folders and Zarr assets keep
+their own upload behavior.
+
+The uploader requests a listing with metadata for each distinct subject
+label, including possible older spellings. It uses this listing to check
+whether the proposed paths exist. A single page can cover many additions
+for one subject. Larger listings require additional requests. The check
+can transfer more metadata than an individual path query. The draft
+can still change after a listing is read.
+
+For new recordings and files that would replace a draft asset, the
+uploader compares the subject IDs with each other and with earlier
+recordings. It also checks ambiguous session, tissue sample, slice and
+cell labels. At an exact replacement path, different known session or
+sample IDs cause a conflict even if the filename omits that label.
+If two sessions need distinct names, use ``dandi organize --required-field
+session_id`` before retrying. The uploader warns if it finds a matching
+subject ID under a different folder spelling.
+
+A conflicting ID, an unverifiable ID or an incomplete draft listing
+stops the upload by default. Review the indicated paths and IDs or
+restore access to the draft before trying again. Neither
+``--validation skip`` nor ``--validation ignore`` disables these checks.
 
 Options
 -------
@@ -44,6 +86,22 @@ Options
 
     Number of assets to upload in parallel and, optionally, number of upload
     threads per asset  [default: ``5:5``]
+
+.. option:: --identity-check <context> <finding> <action>
+
+    Choose ``error`` (default) or ``warn`` separately for ``conflict``
+    (different IDs), ``unverified`` (an unknown ID) or ``inventory``
+    (a potentially incomplete draft listing). Use ``archive`` for the
+    target draft. For IDs in the upload selection, use ``plain`` for
+    labels containing only letters and digits or ``ambiguous`` for other
+    labels. Repeat for other combinations. The last setting for a
+    combination wins. These choices apply to this command only.
+
+    For example, ``--identity-check archive inventory warn`` allows upload
+    after a draft listing fails. The uploader still needs to check the
+    exact proposed paths. An unseen recording at another path can hide
+    a conflict. An ID conflict that the uploader can verify still stops
+    the upload.
 
 .. option:: --sync
 

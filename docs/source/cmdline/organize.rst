@@ -97,19 +97,24 @@ subject folders, including older spellings.
 - **Starting a new project.** An absent or empty destination accepts the
   first batch. After that, a directory of files alone cannot establish
   which paths should be present. Organize a batch together when possible.
-- **Working locally before registration.** Verify the paths and commit
-  them to Git. The organizer checks the last commit and index against the
-  checkout and includes visible new recordings. It accepts this local
-  inventory only when there is no :file:`.dandi` directory and
-  :file:`dandiset.yaml` is absent or contains only an empty mapping
-  (``{}``). Initializing Git alone is insufficient.
-- **Adding to a public Dandiset.** Use an up-to-date checkout with the
-  correct draft identifier in :file:`dandiset.yaml`. Include
-  :option:`--archive-lookup` to check the current draft, even if all the
-  IDs are cached. A local Git commit, a saved asset list or a matching file
-  count cannot establish that the public draft is still current.
+- **Working in a Git checkout.** The organizer checks the last commit
+  and index against the working directory. It also includes visible
+  recordings added since the commit. This works offline even when the
+  Dandiset has an identifier. The checkout needs a readable commit and
+  index, the relevant recording paths and any tracked Dandiset metadata.
+  Initializing Git alone is insufficient.
+- **Working in a copy without Git.** For a public Dandiset, check the
+  identifier in :file:`dandiset.yaml` and use :option:`--archive-lookup`
+  to include the current draft. A local asset list, a timestamp or a
+  matching file count cannot establish completeness. For a new local
+  project, verify the paths and commit them to Git before adding more
+  recordings.
 
-For example, preview two sessions in one command from the Dandiset root::
+For example, preview two sessions offline in a complete checkout::
+
+    dandi organize -f dry session1.nwb session2.nwb
+
+To include the public draft in the same check, run::
 
     dandi organize -f dry --archive-lookup session1.nwb session2.nwb
 
@@ -118,6 +123,11 @@ if intentional. Repair an unreadable index before retrying. A public draft
 cannot establish which unpublished files were in a local checkout.
 A recording missing from both sources can still go undetected, as can
 changes made after the draft search.
+
+A complete local snapshot can be older than the draft. Before writing,
+:ref:`dandi_upload` checks the selected additions against the current
+draft on the target archive, even if you used :option:`--archive-lookup`
+while organizing.
 
 If all incoming labels contain only letters and digits, the organizer
 still checks the IDs in a matching subject folder and stops on a known
