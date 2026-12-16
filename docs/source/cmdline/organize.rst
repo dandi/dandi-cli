@@ -119,9 +119,14 @@ Before saving the IDs, it verifies the size and digest. This can require
 one complete read of the file if its checksum is not cached. A valid older
 filesystem entry can supply the IDs without another NWB metadata extraction.
 
-If you annex a file after organizing it, read its metadata once while the
-locked content is present. An entry from before annexing cannot identify
-a missing object. Changing the key or path requires a matching cache entry.
+If you annex a file after organizing it, read its metadata once through
+the locked link while the content is present. For example, run::
+
+    dandi ls -f json -F subject_id,session_id sub-X/sub-X.nwb
+
+Run this on the machine and in the environment you will use for later
+additions. An entry from before annexing cannot identify a missing object.
+Changing the key or path requires a matching cache entry.
 An unlocked file, an unsupported key or a BIDS dataset uses the usual
 filesystem cache only. Setting ``DANDI_CACHE`` to ``ignore`` disables
 both lookups. The extra cache requires fscacher 0.5.0 or later.

@@ -82,16 +82,18 @@ from ..support.identity import (
 @click.option(
     "--identity-check",
     "identity_checks",
+    metavar="CONTEXT FINDING ACTION",
     multiple=True,
     type=(
         click.Choice(IDENTITY_CONTEXTS),
         click.Choice(IDENTITY_FINDINGS),
         click.Choice(IDENTITY_ACTIONS),
     ),
-    help="Set the response to an ID conflict or insufficient evidence for earlier "
-    "recordings. Repeat for each context and finding. Default: error. "
-    "For example, --identity-check plain unverified warn permits a plain folder "
-    "with missing IDs but still stops on conflicts.",
+    help="Choose error (default) or warn for a conflict or an unverified ID. "
+    "Use plain for local labels with only letters and digits, ambiguous for "
+    "other local labels, or archive for public draft evidence. Repeat as needed. "
+    "For example, --identity-check plain unverified warn allows missing local IDs "
+    "in plain folders. Warnings allow placement and can mix different IDs.",
 )
 @devel_debug_option()
 @map_to_click_exceptions
@@ -157,7 +159,9 @@ def organize(
 
     Organize additions against an up-to-date local copy of the Dandiset.
     A partial download can hide conflicts. In a Git checkout, restore missing
-    tracked paths first. You can leave git-annex content dropped.
+    tracked paths first. Before dropping a locked git-annex file, read
+    its metadata with dandi ls while the content is available. The CLI
+    can then verify IDs offline using the same link path and checksum.
 
     With --archive-lookup, the command checks the public draft for missing
     recordings in the relevant subject folders, even when all local files
