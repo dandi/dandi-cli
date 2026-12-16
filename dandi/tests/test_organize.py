@@ -270,7 +270,7 @@ def test_reuse_label_within_subject(
     second.touch()
     labels = get_existing_labels(tmp_path)
     incoming = {"path": "new.nwb", "subject_id": "X", field: original}
-    prior = {first: {field: original}, second: {field: original}}
+    prior = {path: {"subject_id": "X", field: original} for path in (first, second)}
 
     result = create_unique_filenames_from_metadata(
         [incoming],
@@ -282,11 +282,13 @@ def test_reuse_label_within_subject(
 
     # Even one missing or conflicting ID rules out reuse.
     for evidence in ({}, {field: "D-1"}):
-        prior[second] = evidence
-        with pytest.raises(OrganizeImpossibleError, match=f"Cannot verify {field}"):
+        prior[second] = {"subject_id": "X", **evidence}
+        problem = "Conflicting" if evidence else "Cannot verify"
+        with pytest.raises(OrganizeImpossibleError, match=f"{problem} {field}") as exc:
             create_unique_filenames_from_metadata(
                 [incoming], existing_labels=labels, lookup=prior.__getitem__
             )
+        assert str(second) in str(exc.value)
 
 
 @pytest.mark.ai_generated
@@ -928,7 +930,7 @@ def test_organize_required_field(
     )
     if expected_session is None:
         assert r.exit_code != 0
-        assert "Cannot verify session_id" in r.output + str(r.exception)
+        assert "Conflicting session_id" in r.output + str(r.exception)
         assert list(folder.iterdir()) == [legacy]
         return
     assert r.exit_code == 0, (r.output, r.exception)
@@ -968,7 +970,7 @@ def test_organize_dotted_session(
         assert set(folder.iterdir()) == {old, folder / "sub-X_ses-day.1.nwb"}
     else:
         assert result.exit_code != 0
-        assert "Cannot verify session_id" in result.output + str(result.exception)
+        assert "Conflicting session_id" in result.output + str(result.exception)
         assert list(folder.iterdir()) == [old]
 
 

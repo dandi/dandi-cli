@@ -62,6 +62,31 @@ It uses the local metadata cache and reads the file on a cache miss.
 If a file is unreadable or an ID differs, the command stops before
 organizing any files. Restore the files and regenerate the export.
 
+When an ID check fails
+----------------------
+
+A **conflict** means that the organizer found a different ID in an earlier
+recording or its verified draft metadata. Check the two IDs and the path
+in the message before grouping the files. Two spellings alone cannot tell
+you whether the IDs refer to the same animal.
+
+An **unverified** ID means there is too little evidence to decide.
+For example, a recording may be unreadable or the public draft may list
+several participants. Restore the file and check its original metadata.
+By default either finding stops the addition. The organizer reports the
+first example for each field, context and finding, so an unreadable file
+cannot hide a conflict in another recording.
+
+You can try a less restrictive policy with a dry run. For example, to
+allow missing local IDs under ambiguous labels while still stopping on
+known conflicts, run::
+
+    dandi organize -f dry --identity-check ambiguous unverified warn new.nwb
+
+A warning allows placement even though a check failed. Review the
+proposed destinations before using this option to write files.
+The checks in :ref:`dandi_validate` are separate.
+
 Using cached IDs after dropping git-annex content
 ------------------------------------------------
 
@@ -125,6 +150,22 @@ Options
     draft API. The destination needs a draft identifier in :file:`dandiset.yaml`.
     A matching SHA-256 key can identify dropped git-annex content.
     A recording absent from both the checkout and the draft may go undetected.
+
+.. option:: --identity-check <context> <finding> <action>
+
+    Set how to handle an earlier recording when reusing a label. The
+    context is ``plain`` for local labels containing only letters and
+    digits, ``ambiguous`` for other local labels, or ``archive`` for IDs
+    from a draft-only recording or a digest-matched link. The finding is
+    ``conflict`` or ``unverified``. The action is ``error`` (the default)
+    or ``warn``. Repeat for other combinations. The last setting for
+    each combination wins.
+
+    This option never enables archive access. When both a cached ID and a
+    digest-matched draft ID are available, a conflict in either source
+    counts. If the draft has no matching record, the local check still
+    applies. An incomplete Git or draft inventory, invalid input, conflicts
+    within the new batch and occupied destinations still stop the command.
 
 .. option:: --invalid [fail|warn]
 

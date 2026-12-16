@@ -10,6 +10,12 @@ from .base import (
 )
 from ..consts import dandi_layout_fields
 from ..organize import CopyMode, FileOperationMode, OrganizeInvalid
+from ..support.identity import (
+    IDENTITY_ACTIONS,
+    IDENTITY_CONTEXTS,
+    IDENTITY_FINDINGS,
+    IdentityRules,
+)
 
 
 @click.command()
@@ -73,6 +79,20 @@ from ..organize import CopyMode, FileOperationMode, OrganizeInvalid
     "ambiguous labels, including recordings missing from the destination. "
     "Requires a DANDI draft ID in dandiset.yaml.",
 )
+@click.option(
+    "--identity-check",
+    "identity_checks",
+    multiple=True,
+    type=(
+        click.Choice(IDENTITY_CONTEXTS),
+        click.Choice(IDENTITY_FINDINGS),
+        click.Choice(IDENTITY_ACTIONS),
+    ),
+    help="Set the response to an ID conflict or insufficient evidence for earlier "
+    "recordings. Repeat for each context and finding. Default: error. "
+    "For example, --identity-check plain unverified warn permits a plain folder "
+    "with missing IDs but still stops on conflicts.",
+)
 @devel_debug_option()
 @map_to_click_exceptions
 def organize(
@@ -86,6 +106,7 @@ def organize(
     jobs: int | None,
     archive_lookup: bool = False,
     devel_debug: bool = False,
+    identity_checks: IdentityRules = (),
 ) -> None:
     """(Re)organize NWB files according to their metadata.
 
@@ -157,4 +178,5 @@ def organize(
         required_fields=required_fields,
         jobs=jobs,
         archive_lookup=archive_lookup,
+        identity_checks=identity_checks,
     )

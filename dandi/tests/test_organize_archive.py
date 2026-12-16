@@ -160,7 +160,8 @@ def test_draft_scope(
     else:
         assert result.exit_code == 1
         assert not list(root.rglob("*.nwb"))
-        assert "draft" in result.output + str(result.exception)
+        problem = "differ only in case" if case == "case" else "draft"
+        assert problem in result.output + str(result.exception)
 
 
 @pytest.mark.ai_generated
@@ -316,7 +317,7 @@ def test_dropped_link_session_requires_participant(
     )
     assert (root / "sub-X/sub-X_ses-day-1.nwb").exists() == (participant == "X")
     if participant != "X":
-        assert "session_id" in result.output + str(result.exception)
+        assert "Conflicting subject_id" in result.output + str(result.exception)
 
 
 @pytest.mark.ai_generated

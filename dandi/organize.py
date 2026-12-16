@@ -32,6 +32,7 @@ from .consts import NWB_ID_FIELDS, dandi_layout_fields
 from .dandiset import Dandiset
 from .exceptions import OrganizeImpossibleError
 from .support.git_inventory import tracked_nwb_paths
+from .support.identity import IdentityChecks, IdentityRules
 from .support.organize import (
     draft_identifier,
     draft_identity,
@@ -178,6 +179,9 @@ def create_unique_filenames_from_metadata(
     required_fields: Sequence[str] | None = None,
     existing_labels: _ExistingLabels | None = None,
     lookup: Callable[[Path], dict] | None = None,
+    *,
+    identity_checks: IdentityRules = (),
+    draft_ids: dict[Path, dict] | None = None,
 ) -> list[dict]:
     """Create unique filenames given metadata
 
@@ -197,6 +201,10 @@ def create_unique_filenames_from_metadata(
       scope must have the same original identifier.
     lookup: callable, optional
       Read original metadata for a recording omitted from the input.
+    identity_checks: sequence of triples
+      Overrides of the default error policy by context, finding and action.
+    draft_ids: dict, optional
+      Public draft IDs for draft-only paths or verified dropped annex links.
 
     Returns
     -------
@@ -246,7 +254,13 @@ def create_unique_filenames_from_metadata(
 
     # Values of fields like subject_id become BIDS labels, also since those are
     # used in dandi_path
-    _assign_labels(metadata, existing_labels or {}, lookup)
+    _assign_labels(
+        metadata,
+        existing_labels or {},
+        lookup,
+        identity_checks=identity_checks,
+        draft_ids=draft_ids,
+    )
 
     for r in metadata:
         # extract File name extension and place them into the records
@@ -660,7 +674,7 @@ def _include_draft_recordings(
     folders: dict[str, set[str]] = defaultdict(set)
     for existing in labels.get(("sub", None), {}):
         folders[_sanitize_label(existing).lower()].add(existing)
-    for label, originals in subjects.items():
+    for label in subjects:
         for relative, md in draft_recordings(identifier, label):
             # The Archive wildcard also matches slashes and arbitrary strings.
             # Keep only direct recordings in the requested subject scope.
@@ -704,20 +718,10 @@ def _include_draft_recordings(
             if local:
                 # A matching path alone cannot identify a dropped local file.
                 if matches_annex_key(root, path, md):
-                    identity = draft_identity(md)
-                    if identity.get("subject_id") in originals:
-                        evidence[path] = identity
+                    evidence[path] = draft_identity(md)
                 continue
 
             identity = draft_identity(md)
-            # A preferred local spelling can otherwise hide a conflicting
-            # archive-only alias, or vice versa.
-            if identity.get("subject_id") not in originals:
-                raise OrganizeImpossibleError(
-                    f"Cannot verify subject_id for {relative} in the public draft of "
-                    f"Dandiset {identifier}. Its participant identifier is missing, "
-                    "ambiguous or different. Check the original Dandiset before adding files."
-                )
             folders[label].add(subject)
             if len(folders[label]) != 1:
                 raise OrganizeImpossibleError(
@@ -734,6 +738,9 @@ def _assign_labels(
     metadata: list[dict],
     existing_labels: _ExistingLabels,
     lookup: Callable[[Path], dict] | None = None,
+    *,
+    identity_checks: IdentityRules = (),
+    draft_ids: dict[Path, dict] | None = None,
 ) -> None:
     """Replace the values of the `LABEL_FIELDS` in the records with BIDS labels
 
@@ -751,6 +758,7 @@ def _assign_labels(
       and which collide on case-insensitive file systems).  Subject labels must
       be unique within the Dandiset, other labels within a subject.
     """
+    checks = IdentityChecks(identity_checks, draft_ids)
     existing_by_key: dict[_LabelScope, dict[str, set[str]]] = {}
     for key, recordings in existing_labels.items():
         existing_by_key[key] = defaultdict(set)
@@ -801,18 +809,18 @@ def _assign_labels(
         # comma or space in that label also becomes a "+" in the BIDS spelling.
         if "+" in label and field in NWB_ID_FIELDS:
             paths = existing[chosen]
-            for path in paths:
-                prior = original(path).get("subject_id")
-                if field != "subject_id" and not is_undefined(prior) and prior != owner:
-                    raise OrganizeImpossibleError(
-                        f"Conflicting subject_id in {path}: found {prior!r}, "
-                        f"expected {owner!r}. Check the subject folder before organizing."
+            if not paths:
+                checks.compare(
+                    None, {}, field, value, f"{entity}-{chosen}", "ambiguous"
+                )
+            for path in sorted(paths):
+                prior = original(path)
+                if field != "subject_id" and "+" not in _sanitize_label(owner):
+                    checks.compare(
+                        path, prior, "subject_id", owner, f"sub-{subject}", "plain"
                     )
-            if not paths or any(original(path).get(field) != value for path in paths):
-                raise OrganizeImpossibleError(
-                    f"Cannot verify {field} {value!r} for {entity}-{chosen}. "
-                    "Include metadata for all existing recordings using this label "
-                    "or choose a distinct identifier."
+                checks.compare(
+                    path, prior, field, value, f"{entity}-{chosen}", "ambiguous"
                 )
         if chosen == label:
             return label
@@ -845,6 +853,7 @@ def _assign_labels(
                 if field in NWB_ID_FIELDS:
                     used[(field, scope)][r[field]].add(str(value))
 
+    checks.finish()
     problems = []
     for (field, subject), by_label in used.items():
         where = f" (subject {subject})" if subject is not None else ""
@@ -1196,6 +1205,7 @@ def organize(
     required_fields: Sequence[str] | None = None,
     jobs: int | None = None,
     archive_lookup: bool = False,
+    identity_checks: IdentityRules = (),
 ) -> None:
     in_place = False  # If we deduce that we are organizing in-place
     jobs = jobs or -1
@@ -1405,7 +1415,7 @@ def organize(
             if path.is_file():
                 local_metadata: dict = get_metadata(path)
                 return local_metadata
-            return get_cached_annex_ids(path) or archive.get(path, {})
+            return get_cached_annex_ids(path)
         except Exception as exc:
             lgr.warning("Cannot read identity metadata for %s: %s", path, exc)
         return {}
@@ -1417,6 +1427,8 @@ def organize(
         required_fields=required_fields,
         existing_labels=labels,
         lookup=lookup,
+        identity_checks=identity_checks,
+        draft_ids=archive if archive_lookup else None,
     )
 
     # update metadata with external_file information:
