@@ -611,10 +611,36 @@ def _get_entities(filename: str) -> dict[str, str]:
     Only the first occurrence of each entity is considered.
     """
     entities: dict[str, str] = {}
-    for part in filename.split(".")[0].split("_"):
+    # Older labels may contain dots before or inside an entity.
+    for part in filename.removesuffix(".nwb").split("_"):
         if m := re.fullmatch(r"([a-z]+)-(.+)", part):
             entities.setdefault(m[1], m[2])
     return entities
+
+
+def _verify_supplied_ids(metadata: list[dict]) -> None:
+    """Check exported IDs before they can determine a path or verify a prior file."""
+    # Avoid heavy import by importing within function:
+    from .metadata.nwb import get_metadata
+
+    for row in metadata:
+        path = row["path"]
+        try:
+            current = get_metadata(path)
+        except Exception as exc:
+            raise OrganizeImpossibleError(
+                f"Cannot verify the supplied identifiers for {path}. "
+                "Make the NWB file readable and regenerate the metadata export."
+            ) from exc
+        for field in _COLLISION_CHECKED_FIELDS:
+            supplied, actual = row.get(field), current.get(field)
+            if is_undefined(supplied) and is_undefined(actual):
+                continue
+            if supplied != actual:
+                raise OrganizeImpossibleError(
+                    f"The supplied {field} for {path} differs from the NWB file. "
+                    "Regenerate the metadata export before organizing."
+                )
 
 
 def _lookup_subjects(metadata: list[dict]) -> dict[str, set[str]]:
@@ -1240,7 +1266,8 @@ def organize(
         in_place = True
         paths = [dandiset_path]
 
-    if len(paths) == 1 and paths[0].endswith(".json"):
+    from_export = len(paths) == 1 and paths[0].endswith(".json")
+    if from_export:
         # Our dumps of metadata
         metadata = load_jsonl(paths[0])
         link_test_file = metadata[0]["path"]
@@ -1340,6 +1367,9 @@ def organize(
             lgr.warning(msg + " They will be skipped")
         else:
             raise AssertionError(f"Unhandled OrganizeInvalid member: {invalid!r}")
+
+    if from_export:
+        _verify_supplied_ids(metadata)
 
     if not op.lexists(dandiset_path):
         act(os.makedirs, dandiset_path)

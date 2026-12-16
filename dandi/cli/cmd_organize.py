@@ -126,9 +126,11 @@ def organize(
     of a subject, would get the same label or labels differing only in case.
 
     An ambiguous subject, session, tissue sample, slice or cell label can
-    only be reused when the original IDs agree. The command checks supplied
-    metadata, the local cache and readable NWB files. It caches original NWB
-    metadata after copying, moving or hard-linking unchanged recordings.
+    only be reused when the original IDs agree. For a JSON Lines metadata
+    export, the command checks these IDs against the current NWB files before
+    using them. It uses the local metadata cache and reads files on a miss.
+    It caches original NWB metadata after copying, moving or hard-linking
+    unchanged recordings.
 
     Organize additions against an up-to-date local copy of the Dandiset.
     A partial download can hide conflicts. In a Git checkout, restore missing

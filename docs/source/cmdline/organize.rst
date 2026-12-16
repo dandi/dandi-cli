@@ -49,10 +49,20 @@ labels that do not correspond to the ``subject_id``/``session_id`` in the file
 (as a warning).
 
 A label like ``sub-A+B`` could come from ``A+B``, ``A_B`` or ``A-B``.
-To reuse a BIDS label containing ``+`` for a subject, session, tissue sample, slice or cell, include matching metadata for every local recording that uses it.
-If any of that evidence is missing or conflicts, organization stops before writing files.
-The check uses local paths and the supplied metadata.
-It cannot detect recordings missing from a partial checkout.
+To reuse an ambiguous subject, session, tissue sample, slice or cell label,
+the original IDs must agree across the recordings that use it.
+The check includes older spellings, even when a dot appears before or
+inside a label.
+
+When you supply a JSON Lines metadata export in a :file:`.json` file,
+the command verifies these IDs against the current NWB files.
+It uses the local metadata cache and reads the file on a cache miss.
+If a file is unreadable or an ID differs, the command stops before
+organizing any files. Restore the files and regenerate the export.
+
+Use a complete local copy when adding recordings.
+The command checks for missing paths in the local Git index when available.
+Use :option:`--archive-lookup` to check the public draft for missing recordings.
 
 You can visit https://dandiarchive.org for a growing collection of
 (re)organized dandisets.
@@ -78,6 +88,13 @@ Options
     - ``simulate`` — A hierarchy of empty files at :option:`--dandiset-path` is
       created.  Note that the previous layout should be removed prior to this
       operation.
+
+.. option:: --archive-lookup
+
+    Send subject search patterns for ambiguous labels to the public DANDI
+    draft API. The destination needs a draft identifier in :file:`dandiset.yaml`.
+    A matching SHA-256 key can identify dropped git-annex content.
+    A recording absent from both the checkout and the draft may go undetected.
 
 .. option:: --invalid [fail|warn]
 

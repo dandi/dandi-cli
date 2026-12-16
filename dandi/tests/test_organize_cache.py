@@ -144,21 +144,100 @@ def test_destination_cache_safeguards(
         assert read(old)["subject_id"] == ("A_B" if case == "error" else "A-B")
 
 
+def _export_row(path: Path) -> dict[str, Any]:
+    return dict(
+        path=str(path),
+        nwb_version="2.0.0",
+        subject_id="A_B",
+        session_id="day_1",
+        external_file_objects=[],
+    )
+
+
 @pytest.mark.ai_generated
 def test_supplied_metadata_does_not_prime_cache(recording: Path) -> None:
     root = recording.parent / "organized"
     supplied = recording.with_suffix(".json")
-    supplied.write_text(
-        json.dumps(
-            dict(
-                path=str(recording),
-                nwb_version="2.0.0",
-                subject_id="A-B",
-                session_id="day_1",
-                external_file_objects=[],
-            )
-        )
-    )
+    row = _export_row(recording)
+    row["session_description"] = "Only in the export"
+    supplied.write_text(json.dumps(row))
     _run(root, "copy", supplied)
     (target,) = root.rglob("*.nwb")
-    assert nwb.get_metadata(target)["subject_id"] == "A_B"
+    actual = nwb.get_metadata(target)
+    assert actual["subject_id"] == "A_B"
+    assert actual["session_description"] != row["session_description"]
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("archive", [False, True])
+def test_changed_file_after_export(
+    recording: Path,
+    simple1_nwb_metadata: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    archive: bool,
+) -> None:
+    root = recording.parent / "organized"
+    (root / "sub-A+B").mkdir(parents=True)
+    (root / "dandiset.yaml").write_text("identifier: DANDI:000001\n")
+    old = recording.rename(root / "sub-A+B/sub-A+B_ses-day+1.nwb")
+    assert nwb.get_metadata(old)["subject_id"] == "A_B"
+    make_nwb_file(
+        recording,
+        subject=Subject(subject_id="A_B"),
+        **dict(simple1_nwb_metadata, session_id="day_2"),
+    )
+    supplied = recording.with_suffix(".json")
+    rows = [_export_row(old), dict(_export_row(recording), session_id="day_2")]
+    supplied.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    with h5py.File(old, "r+") as f:
+        f["general/subject/subject_id"][()] = "A-B"
+    before = old.read_bytes()
+    monkeypatch.setattr(
+        "requests.get", lambda *a, **kw: pytest.fail("Stale export reached archive")
+    )
+    flag = ["--archive-lookup"] if archive else []
+    result = CliRunner().invoke(
+        organize, ["-f", "move", "-d", str(root), *flag, str(supplied)]
+    )
+    assert result.exit_code == 1
+    assert "subject_id" in result.output + str(result.exception)
+    assert "regenerate" in (result.output + str(result.exception)).lower()
+    assert old.read_bytes() == before
+    assert recording.is_file()
+    assert list(root.rglob("*.nwb")) == [old]
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("subject_id", "A-B"),
+        ("session_id", "day-1"),
+        ("session_id", None),
+        ("tissue_sample_id", "sample-1"),
+        ("slice_id", "slice-1"),
+        ("cell_id", "cell-1"),
+        ("unreadable", None),
+    ],
+)
+def test_unverified_incoming_export(
+    recording: Path, field: str, value: str | None
+) -> None:
+    root = recording.parent / "organized"
+    supplied = recording.with_suffix(".json")
+    row = _export_row(recording)
+    if field == "unreadable":
+        recording.write_bytes(b"not an NWB file")
+    else:
+        row[field] = value
+    supplied.write_text(json.dumps(row))
+    result = CliRunner().invoke(
+        organize, ["-f", "copy", "-d", str(root), str(supplied)]
+    )
+    message = result.output + str(result.exception)
+    assert result.exit_code == 1, message
+    assert "regenerate" in message.lower()
+    assert recording.name in message
+    if field != "unreadable":
+        assert field in message
+    assert not root.exists()

@@ -191,6 +191,19 @@ def test_get_existing_labels(tmp_path: Path) -> None:
 
 
 @pytest.mark.ai_generated
+def test_existing_dotted_labels(tmp_path: Path) -> None:
+    folder = tmp_path / "sub-M.1"
+    folder.mkdir()
+    recording = folder / "sub-M.1_ses-day.2_tis-sample.3.nwb"
+    recording.touch()
+    assert get_existing_labels(tmp_path) == {
+        ("sub", None): {"M.1": {recording}},
+        ("ses", "M.1"): {"day.2": {recording}},
+        ("tis", "M.1"): {"sample.3": {recording}},
+    }
+
+
+@pytest.mark.ai_generated
 @pytest.mark.parametrize(
     "existing, incoming",
     [
@@ -926,6 +939,37 @@ def test_organize_required_field(
     if existing:
         expected.append(legacy)
     assert list_paths(tmp_path) == expected
+
+
+@pytest.mark.ai_generated
+@mark_xfail_windows_python313_posixsubprocess
+@pytest.mark.parametrize("session", ["day.1", "day_1"])
+def test_organize_dotted_session(
+    simple1_nwb_metadata: dict[str, Any], tmp_path: Path, session: str
+) -> None:
+    root = tmp_path / "dataset"
+    folder = root / "sub-X"
+    folder.mkdir(parents=True)
+    (root / dandiset_metadata_file).write_text("{}\n")
+    old = folder / "sub-X_ses-day.1_behavior.nwb"
+    incoming = tmp_path / "incoming.nwb"
+    for path, value in [(old, "day.1"), (incoming, session)]:
+        make_nwb_file(
+            path,
+            subject=Subject(subject_id="X"),
+            **dict(simple1_nwb_metadata, identifier=path.stem, session_id=value),
+        )
+    result = CliRunner().invoke(
+        organize,
+        ["-d", str(root), "-f", "copy", "--required-field=session_id", str(incoming)],
+    )
+    if session == "day.1":
+        assert result.exit_code == 0, (result.output, result.exception)
+        assert set(folder.iterdir()) == {old, folder / "sub-X_ses-day.1.nwb"}
+    else:
+        assert result.exit_code != 0
+        assert "Cannot verify session_id" in result.output + str(result.exception)
+        assert list(folder.iterdir()) == [old]
 
 
 @pytest.mark.ai_generated
