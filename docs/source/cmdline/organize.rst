@@ -60,6 +60,34 @@ It uses the local metadata cache and reads the file on a cache miss.
 If a file is unreadable or an ID differs, the command stops before
 organizing any files. Restore the files and regenerate the export.
 
+Using cached IDs after dropping git-annex content
+------------------------------------------------
+
+A recording can still be checked after you drop its contents if DANDI
+read its metadata while it was a locked git-annex link. You can use
+this local cache even if you have never uploaded the file.
+
+DANDI keeps its usual filesystem cache for readable files. For a locked
+SHA256, SHA256E, SHA512 or SHA512E link in the checkout's
+:file:`.git/annex/objects` store, DANDI also saves the original subject,
+session, tissue sample, slice and cell IDs under the link path and key.
+Before saving the IDs, it verifies the size and digest. This can require
+one complete read of the file if its checksum is not cached. A valid older
+filesystem entry can supply the IDs without another NWB metadata extraction.
+
+If you annex a file after organizing it, read its metadata once while the
+locked content is present. An entry from before annexing cannot identify
+a missing object. Changing the key or path requires a matching cache entry.
+An unlocked file, an unsupported key or a BIDS dataset uses the usual
+filesystem cache only. Setting ``DANDI_CACHE`` to ``ignore`` disables
+both lookups. The extra cache requires fscacher 0.5.0 or later.
+
+Cached IDs can verify earlier recordings. They cannot replace source files
+for copying, verify an unreadable JSON export input or reveal missing paths.
+No archive request is needed to use local IDs. Enabling
+:option:`--archive-lookup` separately checks the public draft for missing
+paths, even on a cache hit.
+
 Use a complete local copy when adding recordings.
 The command checks for missing paths in the local Git index when available.
 Use :option:`--archive-lookup` to check the public draft for missing recordings.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -241,3 +242,100 @@ def test_unverified_incoming_export(
     if field != "unreadable":
         assert field in message
     assert not root.exists()
+
+
+def _locked_link(recording: Path, key: str) -> Path:
+    target = recording.parent / ".git/annex/objects/aa/bb" / key / key
+    target.parent.mkdir(parents=True)
+    recording.rename(target)
+    try:
+        recording.symlink_to(target)
+    except OSError as exc:
+        pytest.skip(f"Cannot create an annex link: {exc}")
+    return target
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("algorithm", ["sha256", "sha512"])
+def test_dropped_annex_ids(
+    recording: Path, algorithm: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    digest = hashlib.new(algorithm, recording.read_bytes()).hexdigest()
+    key = f"{algorithm.upper()}E-s{recording.stat().st_size}--{digest}.nwb"
+    target = _locked_link(recording, key)
+    # A digest-specific, non-BIDS read can also supply the original IDs.
+    nwb.get_metadata(recording, digest=DUMMY_DANDI_ETAG)
+    assert nwb.get_cached_annex_ids(recording) == {}
+    target.unlink()
+    expected = {"subject_id": "A_B", "session_id": "day_1"}
+    assert nwb.get_cached_annex_ids(recording) == expected
+
+    # Do not pass cached IDs off as a readable source for a new recording.
+    with pytest.raises(FileNotFoundError):
+        nwb.get_metadata(recording)
+
+    alias = recording.with_name("different.nwb")
+    alias.symlink_to(target)
+    assert nwb.get_cached_annex_ids(alias) == {}
+    recording.unlink()
+    recording.symlink_to(target.parent.parent / (key + ".new") / (key + ".new"))
+    assert nwb.get_cached_annex_ids(recording) == {}
+    recording.unlink()
+    recording.symlink_to(target)
+    marker = recording.parent / "dataset_description.json"
+    marker.write_text('{"BIDSVersion":"1.9.0","Name":"Example"}')
+    assert nwb.get_cached_annex_ids(recording) == {}
+    marker.unlink()
+    monkeypatch.setenv("DANDI_CACHE", "ignore")
+    assert nwb.get_cached_annex_ids(recording) == {}
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("backend", ["WORM", "SHA256E", "SHA256"])
+def test_unverified_annex_object_is_not_promoted(recording: Path, backend: str) -> None:
+    # Valid file and size but a non-content key or an incorrect digest.
+    key = f"{backend}-s{recording.stat().st_size}--{'a' * 64}"
+    target = _locked_link(recording, key)
+    assert nwb.get_metadata(recording)["subject_id"] == "A_B"
+    target.unlink()
+    assert nwb.get_cached_annex_ids(recording) == {}
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "subject,session,accepted",
+    [("A_B", "day_2", True), ("A-B", "day_2", False), ("A_B", "day-1", False)],
+)
+def test_organize_dropped_annex(
+    recording: Path,
+    subject: str,
+    session: str,
+    accepted: bool,
+    simple1_nwb_metadata: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = recording.parent
+    folder = root / "sub-A+B"
+    folder.mkdir()
+    digest = hashlib.sha256(recording.read_bytes()).hexdigest()
+    key = f"SHA256-s{recording.stat().st_size}--{digest}"
+    target = _locked_link(recording, key)
+    path = recording.rename(folder / "sub-A+B_ses-day+1.nwb")
+    nwb.get_metadata(path)
+    target.unlink()
+    new = root / "new.nwb"
+    make_nwb_file(
+        new,
+        subject=Subject(subject_id=subject),
+        **dict[str, Any](simple1_nwb_metadata, session_id=session, identifier="next"),
+    )
+    monkeypatch.setattr(
+        "requests.get", lambda *a, **kw: pytest.fail("Unexpected request")
+    )
+    result = CliRunner().invoke(
+        organize,
+        ["-d", str(root), "-f", "copy", "--required-field=session_id", str(new)],
+    )
+    assert (result.exit_code == 0) is accepted, (result.output, result.exception)
+    assert path.is_symlink()
+    assert len(list(folder.glob("*.nwb"))) == (2 if accepted else 1)

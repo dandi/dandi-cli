@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
+from functools import wraps
 import os.path
 from pathlib import Path
 import re
@@ -12,11 +13,12 @@ import time
 from typing import Any, NamedTuple
 
 from dandischema import models
+from fscacher import annex_key_fingerprint
 
 from .core import add_common_metadata, prepare_metadata
 from .util import process_ndtypes
 from .. import get_logger
-from ..consts import metadata_all_fields
+from ..consts import NWB_ID_FIELDS, metadata_all_fields
 from ..files import bids, dandi_file, find_bids_dataset_description
 from ..misctypes import DUMMY_DANDI_ETAG, Digest, LocalReadableFile, Readable
 from ..pynwb_utils import (
@@ -27,6 +29,7 @@ from ..pynwb_utils import (
     metadata_cache,
     nwb_has_external_links,
 )
+from ..support.digests import get_digest
 from ..utils import find_parent_directory_containing
 
 lgr = get_logger()
@@ -114,7 +117,127 @@ class _OrganizeCache:
                 lgr.debug("Cannot prime the metadata cache for %s: %s", target, exc)
 
 
-@metadata_cache.memoize_path
+# Keep the ordinary, stat-keyed getter authoritative for readable files.  A
+# locked link can disappear between reading metadata and publishing its IDs.
+# Include the original key in the call as well as fscacher's path fingerprint.
+_HASH_KEY = re.compile(r"SHA(256|512)E?-s([0-9]+)--([0-9a-f]+)(?:[.].*)?")
+
+
+def _annex_key(path: Path) -> str | None:
+    fingerprint = annex_key_fingerprint(path)
+    if not fingerprint:
+        return None
+    _, key = fingerprint
+    match = _HASH_KEY.fullmatch(key)
+    if not match or len(match[3]) * 4 != int(match[1]):
+        return None
+    # Only trust paths in this checkout's object store, not an arbitrary
+    # symlink to a similarly named directory or a different repository.
+    target = Path(os.path.abspath(path.parent / os.readlink(path)))
+    store = target.parents[3]
+    if (
+        store.parts[-3:] != (".git", "annex", "objects")
+        or store.parents[1].parent not in path.parents
+        or target.resolve() != target
+        or find_bids_dataset_description(path)
+    ):
+        return None
+    return str(key)
+
+
+@metadata_cache.memoize_path(
+    custom_fingerprint=annex_key_fingerprint, exclude_kwargs=["ids", "state"]
+)
+def _annex_ids(
+    path: Path,
+    key: str,
+    ids: dict[str, str] | None = None,
+    state: _FileState | None = None,
+) -> dict[str, str]:
+    # Never cache a miss. The same content may be retrieved later.
+    if ids is None or not state:
+        raise FileNotFoundError(path)
+    match = _HASH_KEY.fullmatch(key)
+    assert match is not None
+    if (
+        state.size != int(match[2])
+        or get_digest(path, "sha" + match[1]) != match[3]
+        or _annex_key(path) != key
+        or _file_state(path.resolve()) != state
+    ):
+        raise ValueError("Annex key does not match the recording")
+    return ids
+
+
+def get_cached_annex_ids(path: Path) -> dict[str, str]:
+    """Return verified local IDs only for a dropped recording, never an input file."""
+    try:
+        if (
+            os.getenv("DANDI_CACHE", os.getenv("FSCACHER_CACHE")) == "ignore"
+            or path.exists()
+            or not (key := _annex_key(path))
+        ):
+            return {}
+        ids = _annex_ids(path, key)
+        if (
+            isinstance(ids, dict)
+            and "subject_id" in ids
+            and all(
+                k in NWB_ID_FIELDS and isinstance(v, str) and v.strip()
+                for k, v in ids.items()
+            )
+            and _annex_key(path) == key
+            and not path.exists()
+        ):
+            return ids
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except Exception as exc:
+        lgr.debug("Cannot recover annex identifiers for %s: %s", path, exc)
+    return {}
+
+
+def _cache_nwb_metadata(
+    getter: Callable[..., dict[str, Any]],
+) -> Callable[..., dict[str, Any]]:
+    # Keep the original function name, arguments and version tokens so old
+    # filesystem hits can populate the second cache without NWB extraction.
+    read: Callable[..., dict[str, Any]] = metadata_cache.memoize_path(getter)
+
+    @wraps(getter)
+    def wrapped(
+        path: str | Path | Readable, digest: Digest | None = None
+    ) -> dict[str, Any]:
+        disabled = os.getenv("DANDI_CACHE", os.getenv("FSCACHER_CACHE")) == "ignore"
+        local = path.filepath if isinstance(path, LocalReadableFile) else path
+        if disabled or not isinstance(local, (str, Path)) or not os.path.islink(local):
+            return read(path, digest)
+        link = Path(local).absolute()
+        state = None
+        try:
+            key = _annex_key(link)
+            state = _file_state(link.resolve()) if key else None
+        except Exception as exc:
+            lgr.debug("Cannot inspect annex recording %s: %s", link, exc)
+            key = None
+        result: dict[str, Any] = read(path, digest)
+        if key and state and "bids_version" not in result:
+            ids = {
+                k: v
+                for k in NWB_ID_FIELDS
+                if isinstance(v := result.get(k), str) and v.strip()
+            }
+            try:
+                if ids.get("subject_id"):
+                    _annex_ids(link, key, ids=ids, state=state)
+            except Exception as exc:
+                lgr.debug("Cannot cache annex identifiers for %s: %s", link, exc)
+        return result
+
+    return wrapped
+
+
+@_cache_nwb_metadata
 def get_metadata(
     path: str | Path | Readable, digest: Digest | None = None
 ) -> dict[str, Any]:

@@ -28,7 +28,7 @@ import uuid
 import ruamel.yaml
 
 from . import get_logger
-from .consts import dandi_layout_fields
+from .consts import NWB_ID_FIELDS, dandi_layout_fields
 from .dandiset import Dandiset
 from .exceptions import OrganizeImpossibleError
 from .support.git_inventory import tracked_nwb_paths
@@ -524,16 +524,6 @@ LABEL_FIELDS = {
     "probe_ids": "probe",
 }
 
-#: Label fields for which distinct values must not end up with the same label
-#: (or with labels differing only in case); see `_assign_labels`
-_COLLISION_CHECKED_FIELDS = (
-    "subject_id",
-    "session_id",
-    "tissue_sample_id",
-    "slice_id",
-    "cell_id",
-)
-
 
 def _sanitize_label(value: str) -> str:
     """Make `value` a BIDS label
@@ -632,7 +622,7 @@ def _verify_supplied_ids(metadata: list[dict]) -> None:
                 f"Cannot verify the supplied identifiers for {path}. "
                 "Make the NWB file readable and regenerate the metadata export."
             ) from exc
-        for field in _COLLISION_CHECKED_FIELDS:
+        for field in NWB_ID_FIELDS:
             supplied, actual = row.get(field), current.get(field)
             if is_undefined(supplied) and is_undefined(actual):
                 continue
@@ -649,7 +639,7 @@ def _lookup_subjects(metadata: list[dict]) -> dict[str, set[str]]:
     for record in metadata:
         if any(
             "+" in _sanitize_label(str(record[field]))
-            for field in _COLLISION_CHECKED_FIELDS
+            for field in NWB_ID_FIELDS
             if not is_undefined(record.get(field))
         ):
             subject = str(record["subject_id"])
@@ -753,7 +743,7 @@ def _assign_labels(
     Raises
     ------
     OrganizeImpossibleError
-      If distinct values of one of the `_COLLISION_CHECKED_FIELDS` would get
+      If distinct values of one of the `NWB_ID_FIELDS` would get
       the same label, or labels differing only in case (which BIDS forbids,
       and which collide on case-insensitive file systems).  Subject labels must
       be unique within the Dandiset, other labels within a subject.
@@ -793,7 +783,7 @@ def _assign_labels(
             aliases = [e for e in matching if _legacy_sanitize_label(e) == legacy]
             if len(aliases) == 1:
                 (chosen,) = aliases
-            elif field in _COLLISION_CHECKED_FIELDS:
+            elif field in NWB_ID_FIELDS:
                 where = f" for subject {subject}" if subject else ""
                 raise OrganizeImpossibleError(
                     f"Cannot match {field} {value!r}{where} to existing labels "
@@ -806,7 +796,7 @@ def _assign_labels(
             return label
         # Check the BIDS spelling even when reusing an older label. A hyphen,
         # comma or space in that label also becomes a "+" in the BIDS spelling.
-        if "+" in label and field in _COLLISION_CHECKED_FIELDS:
+        if "+" in label and field in NWB_ID_FIELDS:
             paths = existing[chosen]
             if not paths or any(original(path).get(field) != value for path in paths):
                 raise OrganizeImpossibleError(
@@ -841,7 +831,7 @@ def _assign_labels(
                 r[field] = [choose(str(v), field, key) for v in value]
             else:
                 r[field] = choose(str(value), field, key)
-                if field in _COLLISION_CHECKED_FIELDS:
+                if field in NWB_ID_FIELDS:
                     used[(field, scope)][r[field]].add(str(value))
 
     problems = []
@@ -1398,13 +1388,13 @@ def organize(
 
     def lookup(path: Path) -> dict:
         # Avoid heavy import by importing within function:
-        from .metadata.nwb import get_metadata
+        from .metadata.nwb import get_cached_annex_ids, get_metadata
 
         try:
             if path.is_file():
                 local_metadata: dict = get_metadata(path)
                 return local_metadata
-            return archive.get(path, {})
+            return get_cached_annex_ids(path) or archive.get(path, {})
         except Exception as exc:
             lgr.warning("Cannot read identity metadata for %s: %s", path, exc)
         return {}
