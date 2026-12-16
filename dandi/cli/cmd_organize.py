@@ -93,8 +93,8 @@ from ..support.identity import (
     "differ, unverified means an ID is unknown, and inventory means recording "
     "paths may be missing. Use plain for local labels with only letters and "
     "digits, ambiguous for other local labels, or archive for draft evidence. "
-    "Ambiguous additions to existing Dandisets require a complete inventory. "
-    "Use --archive-lookup for a public draft. Add --identity-check plain "
+    "Ambiguous additions need a complete local snapshot or an explicit "
+    "draft check with --archive-lookup. Add --identity-check plain "
     "inventory error to require completeness for plain additions too. "
     "Repeat as needed. Warnings allow placement and can mix different IDs.",
 )

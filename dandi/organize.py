@@ -28,7 +28,7 @@ import uuid
 import ruamel.yaml
 
 from . import get_logger
-from .consts import NWB_ID_FIELDS, dandi_layout_fields, dandiset_metadata_file
+from .consts import NWB_ID_FIELDS, dandi_layout_fields
 from .dandiset import Dandiset
 from .exceptions import OrganizeImpossibleError
 from .support.git_inventory import git_inventory
@@ -722,19 +722,6 @@ def _include_draft_recordings(
             evidence[path] = identity
 
 
-def _local_snapshot(root: Path) -> bool:
-    """A Git commit can describe a local project, never the current public draft."""
-    if op.lexists(root / ".dandi"):
-        return False
-    if not op.lexists(root / dandiset_metadata_file):
-        return True
-    try:
-        # An empty YAML mapping is also used as a local project placeholder.
-        return Dandiset(root).metadata == {}
-    except (OSError, ValueError, ruamel.yaml.error.YAMLError):
-        return False
-
-
 def _check_inventory(
     root: Path, metadata: list[dict], labels: _ExistingLabels, checks: IdentityChecks
 ) -> None:
@@ -801,21 +788,20 @@ def _check_inventory(
 
     if snapshot is None or not root.exists() or not any(root.iterdir()):
         return
-    if snapshot.committed and _local_snapshot(root):
+    # Organizing is relative to the local snapshot. The draft may have
+    # changed since checkout, so upload must check the server separately.
+    if snapshot.committed:
         return
     for subject, context in contexts.items():
         if context == "plain" and (context, "inventory") not in checks.actions:
             continue
-        reason = (
-            "A Git snapshot cannot establish which paths are in the current public draft."
-            if snapshot.committed
-            else "Local files alone cannot show whether a recording or folder is missing. "
-            "For an unregistered project, verify the paths and commit them to Git."
-        )
         checks.inventory(
             context,
             root,
-            f"Cannot account for all paths for sub-{spellings[subject]}. {reason}",
+            f"Cannot account for all paths for sub-{spellings[subject]}. "
+            "Local files alone cannot show whether a recording or folder is missing. "
+            "Use a Git checkout with its committed paths and index available. "
+            "For a new local project, verify the paths and commit them to Git.",
         )
 
 

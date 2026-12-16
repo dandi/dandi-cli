@@ -185,7 +185,7 @@ def test_inventory_warning_still_checks_ids(
 
 @pytest.mark.ai_generated
 @pytest.mark.parametrize("registered", [True, False])
-def test_snapshot_does_not_certify_draft(
+def test_known_local_snapshot_suffices_offline(
     tmp_path: Path,
     simple1_nwb_metadata: dict[str, Any],
     registered: bool,
@@ -197,10 +197,15 @@ def test_snapshot_does_not_certify_draft(
     monkeypatch.setattr(
         "dandi.organize.git_inventory", lambda root: GitInventory(set(), True)
     )
-    result = add(root, simple1_nwb_metadata)
-    assert result.exit_code == int(registered)
+    monkeypatch.setattr(
+        "requests.get", lambda *a, **kw: pytest.fail("Unexpected request")
+    )
     if registered:
-        assert "[ambiguous inventory]" in result.output + str(result.exception)
+        (root / ".dandi").mkdir()
+        (root / ".dandi/assets-state.json").write_text('{"timestamp":"2020-01-01"}')
+    result = add(root, simple1_nwb_metadata)
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert (root / "sub-X+Y/sub-X+Y_ses-2.nwb").is_file()
 
 
 @pytest.mark.ai_generated
