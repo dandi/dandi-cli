@@ -16,6 +16,8 @@ class GitInventory(NamedTuple):
     paths: set[str]
     committed: bool
     unresolved: frozenset[str] = frozenset()
+    #: Paths in the index but absent from HEAD can disappear on unstage.
+    staged: frozenset[str] = frozenset()
 
 
 def git_inventory(root: Path) -> GitInventory:
@@ -47,9 +49,9 @@ def git_inventory(root: Path) -> GitInventory:
     try:
         args = ("ls-files", "--cached", "-t", "-z")
         scope = ("--", pattern, dandiset_metadata_file, ".dandi")
+        unborn = False
         try:
-            # --with-tree includes paths staged for deletion. This checks both
-            # sources in one process for ordinary checkouts and never writes.
+            # --with-tree also includes paths staged for deletion.
             rows = read(*args, "--with-tree=HEAD", *scope)
         except subprocess.CalledProcessError:
             # Only an unborn branch can use the index alone. An unreadable
@@ -63,6 +65,7 @@ def git_inventory(root: Path) -> GitInventory:
             if head.returncode != 1:
                 raise
             rows = read(*args, *scope)
+            unborn = True
             committed = False
         else:
             index = git / "index"
@@ -87,11 +90,37 @@ def git_inventory(root: Path) -> GitInventory:
             if tag == b"M":
                 unresolved.add(name)
             paths.add(name)
-        return GitInventory(paths, committed, frozenset(unresolved))
-    except (OSError, subprocess.CalledProcessError) as exc:
+        if unborn or not paths:
+            staged = frozenset(paths)
+        else:
+            # A renamed destination counts as an addition. An unresolved
+            # path may also exist only in the index, so check its HEAD mode.
+            changes = read(
+                "diff-index",
+                "--cached",
+                "--no-renames",
+                "--raw",
+                "--diff-filter=AU",
+                "-z",
+                "HEAD",
+                "--",
+                pattern,
+            )
+            # Each raw record has a status header and a NUL-delimited path.
+            # A zero source mode means HEAD contains no entry for this path.
+            fields = iter(changes.split(b"\0")[:-1])
+            staged = frozenset(
+                os.fsdecode(path)
+                for header, path in zip(fields, fields, strict=True)
+                if header.startswith(b":000000 ")
+            )
+            paths.update(staged)
+        return GitInventory(paths, committed, frozenset(unresolved), staged)
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         raise OrganizeImpossibleError(
             f"Cannot check Git for missing recordings under {root} ({exc}). "
-            "Check that Git is installed and that git ls-files works in this checkout."
+            "Check that Git is installed and that git ls-files and git diff-index "
+            "can read this checkout."
         ) from exc
 
 
