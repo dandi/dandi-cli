@@ -4,6 +4,7 @@ import logging
 import os
 import os.path as op
 from pathlib import Path
+import shutil
 from typing import Any, NoReturn
 
 from click.testing import CliRunner
@@ -26,9 +27,9 @@ from ..organize import (
     find_nwb_paths,
     format_metadata_load_failures,
     get_obj_id,
-    populate_dataset_yml,
-    validate_organized_path,
 )
+from ..organize import organize as organize_paths
+from ..organize import populate_dataset_yml, validate_organized_path
 from ..pynwb_utils import _get_image_series, copy_nwb_file, get_object_id
 from ..utils import find_files, list_paths, on_windows, yaml_load
 
@@ -615,15 +616,54 @@ def test_organize_reports_metadata_exception_reason(
 
 
 @pytest.mark.ai_generated
+def test_create_unique_filenames_from_metadata_nwb_zarr() -> None:
+    """NWB files stored as Zarr keep their extension, with paths given as
+    `Path`s too"""
+    metadata = [
+        {"path": Path("a", "x.nwb.zarr"), "subject_id": "1", "object_id": "a"},
+        {"path": Path("b", "y.nwb"), "subject_id": "2", "object_id": "b"},
+    ]
+    assert [
+        m["dandi_path"] for m in create_unique_filenames_from_metadata(metadata)
+    ] == [
+        op.join("sub-1", "sub-1.nwb.zarr"),
+        op.join("sub-2", "sub-2.nwb"),
+    ]
+
+
+@pytest.mark.ai_generated
 def test_find_nwb_paths(tmp_path: Path) -> None:
-    """NWB files are found, and a directory named like an NWB file is an
-    error"""
-    for p in ["sub/b.nwb", "d.txt"]:
+    """NWB files stored as Zarr are found, but not looked into, and a
+    directory named like an NWB file is an error"""
+    for p in ["a.nwb.zarr/inner.nwb", "sub/b.nwb", "d.txt"]:
         (tmp_path / p).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / p).touch()
-    expected = [str(tmp_path / "sub" / "b.nwb")]
-    assert find_nwb_paths(str(tmp_path)) == expected
-    assert find_nwb_paths([tmp_path]) == expected
+    expected = [str(tmp_path / "a.nwb.zarr"), str(tmp_path / "sub" / "b.nwb")]
+    assert sorted(find_nwb_paths(str(tmp_path))) == expected
+    assert sorted(find_nwb_paths([tmp_path])) == expected
     (tmp_path / "sub" / "c.nwb").mkdir()
     with pytest.raises(NWBDirectoryError, match=r"c\.nwb: directory named like"):
         find_nwb_paths(tmp_path)
+
+
+@pytest.mark.ai_generated
+@mark_xfail_windows_python313_posixsubprocess
+@pytest.mark.parametrize("mode", ["copy", "move", "hardlink", "auto", "symlink"])
+def test_organize_nwb_zarr(simple2_nwb_zarr: Path, tmp_path: Path, mode: str) -> None:
+    """NWB files stored as Zarr are organized like those in HDF5, but not as
+    symlinks"""
+    source = tmp_path / "source" / "simple2.nwb.zarr"
+    shutil.copytree(simple2_nwb_zarr, source)
+    dandiset = tmp_path / "dandiset"
+    dandiset.mkdir()
+    (dandiset / dandiset_metadata_file).write_text("{}\n")
+    files_mode = FileOperationMode(mode)
+    if files_mode is FileOperationMode.SYMLINK:
+        with pytest.raises(ValueError, match="cannot be organized as symlinks"):
+            organize_paths([str(source)], str(dandiset), files_mode=files_mode)
+        return
+    organize_paths([str(source)], str(dandiset), files_mode=files_mode)
+    organized = dandiset / "sub-mouse001" / "sub-mouse001.nwb.zarr"
+    assert organized.is_dir() and not organized.is_symlink()
+    assert source.exists() is (files_mode is not FileOperationMode.MOVE)
+    assert get_object_id(organized) == get_object_id(simple2_nwb_zarr)
