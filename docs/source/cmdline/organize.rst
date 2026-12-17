@@ -179,9 +179,12 @@ search stops placement by default. A dry run previews placement and
 can still make requests and update caches.
 
 The organizer saves complete searches for later additions to the same
-local copy. If a changed manifest disagrees with a saved search about a
-subject's paths, digests or IDs, the organizer stops by default. Either
-option above lets it resolve that disagreement with a new search.
+local copy.
+If a changed manifest disagrees with a saved search about a subject's
+paths, asset identifiers, digests or recorded IDs, the organizer stops by
+default.
+A replacement asset can reuse the same path and bytes.
+Either option above lets the organizer check the current draft again.
 
 Before writing, :ref:`dandi_upload` checks the selected additions against
 the current draft on the target archive, even if you used

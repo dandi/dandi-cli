@@ -227,7 +227,10 @@ def archive_ids(metadata: dict) -> dict[str, str]:
 
 def signature(records: dict[str, dict]) -> str:
     """Ignore unrelated changes to other subjects or publication metadata."""
-    data = {path: (md.get("digest"), archive_ids(md)) for path, md in records.items()}
+    data = {
+        path: (md.get("identifier"), md.get("digest"), archive_ids(md))
+        for path, md in records.items()
+    }
     return sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 

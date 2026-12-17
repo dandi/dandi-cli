@@ -191,6 +191,36 @@ def test_inventory_warning_preserves_same_path_conflicts(
         assert result.exit_code == 0, message(result)
 
 
+def test_replacement_invalidates_a_saved_correction(
+    root: Path,
+    manifest_server: responses.RequestsMock,
+    simple1_nwb_metadata: dict[str, Any],
+) -> None:
+    # A later asset can reuse the path, bytes and original participant ID.
+    original = asset("X-Y")
+    replacement = dict(original, identifier="replacement")
+    manifest_server.get(URL, json=[original])
+    manifest_server.get(API, json=listing(asset()))
+    manifest_server.get(URL, json=[dict(original, datePublished="2026-12-17")])
+    manifest_server.get(URL, json=[replacement])
+    manifest_server.get(API, json=listing(replacement))
+
+    def preview(*flags: str) -> Result:
+        return add(root, simple1_nwb_metadata, *flags, mode="dry")
+
+    assert "[archive conflict]" in message(preview())
+    assert preview(FORCE).exit_code == 0
+    assert preview(ALLOW).exit_code == 0
+    assert len(manifest_server.calls) == 3
+    result = preview()
+    assert "[archive inventory]" in message(result)
+    assert "[archive conflict]" in message(result)
+    result = preview(ALLOW)
+    assert "[archive conflict]" in message(result)
+    assert "[archive inventory]" not in message(result)
+    assert len(manifest_server.calls) == 6
+
+
 def test_catching_up_retires_older_search(
     root: Path,
     manifest_server: responses.RequestsMock,
