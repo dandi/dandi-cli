@@ -187,21 +187,27 @@ def checked_draft_assets(
         ) from exc
 
 
-def matches_annex_key(root: Path, path: Path, metadata: dict) -> bool:
-    """Require a dropped SHA-256 annex link and its independently recorded digest."""
+def annex_sha256(root: Path, path: Path) -> str | None:
+    """Return the digest from a SHA-256 link in this checkout's object store."""
     if not path.is_symlink():
-        return False
+        return None
     try:
         target = path.resolve()
         objects = (root / ".git" / "annex" / "objects").resolve()
     except (OSError, RuntimeError):
-        return False
+        return None
     if not target.is_relative_to(objects) or target.parent.name != target.name:
-        return False
+        return None
     key = re.fullmatch(r"SHA256E?-s[0-9]+--([0-9a-f]{64})(?:[.].*)?", target.name)
+    return key[1] if key else None
+
+
+def matches_annex_key(root: Path, path: Path, metadata: dict) -> bool:
+    """Require a dropped SHA-256 annex link and its independently recorded digest."""
+    key = annex_sha256(root, path)
     digest = metadata.get("digest")
     return bool(
-        key and isinstance(digest, dict) and digest.get("dandi:sha2-256") == key[1]
+        key and isinstance(digest, dict) and digest.get("dandi:sha2-256") == key
     )
 
 

@@ -34,6 +34,12 @@ class IdentityChecks:
 
     def __init__(self, rules: IdentityRules, draft: dict[Path, dict] | None) -> None:
         self.draft = draft
+        # A recorded ID can contradict a local replacement even though it
+        # cannot establish the replacement's identity.
+        self.independent: set[Path] = set()
+        self.sources: dict[Path, str] = {}
+        self.overlaps: dict[Path, list[tuple[str, dict]]] = {}
+        self.missing: set[Path] = set()
         self.actions: dict[tuple[str, str], str] = {}
         for context, finding, action in rules:
             if (
@@ -47,20 +53,22 @@ class IdentityChecks:
             self.actions[context, finding] = action
         self.problems: dict[tuple[str, str, str], IdentityError] = {}
 
-    def inventory(self, context: str, root: Path, reason: str) -> None:
+    def inventory(
+        self, context: str, root: Path, reason: str, *, local_only: bool = False
+    ) -> None:
         """Do not infer completeness from the absence of an ID conflict."""
-        advice = (
-            "Check the draft identifier and connection before retrying --archive-lookup."
-            if context == "archive"
-            else "For a public draft, retry with --archive-lookup to check for missing paths."
-        )
+        advice = ""
+        if context == "archive":
+            advice = "Check the draft identifier and connection before retrying --force-latest. "
+        elif not local_only:
+            advice = "For a public draft, try --allow-archive-lookup to check for missing paths. "
         self.record(
             context,
             "inventory",
             root,
             "paths",
             f"Insufficient inventory evidence for {root}. {reason} "
-            f"{advice} Git-annex content can remain dropped.",
+            f"{advice}Git-annex content can remain dropped.",
         )
 
     def compare(
@@ -75,15 +83,22 @@ class IdentityChecks:
         """Check both sources when a dropped link has a cache hit and a draft match."""
         draft = self.draft.get(path) if self.draft is not None and path else None
         known = False
-        for source, row in ((context, local), ("archive", draft)):
+        independent = path in self.independent
+        archive = self.sources.get(path, "public draft") if path else "public draft"
+        evidence = [(context, "local metadata", local), ("archive", archive, draft)]
+        if path:
+            evidence.extend(
+                ("archive", name, ids) for name, ids in self.overlaps.get(path, ())
+            )
+        for source, where, row in evidence:
             if not row:
                 continue
             actual = row.get(field)
             if not isinstance(actual, str) or not actual.strip():
                 continue
-            known = True
+            if source != "archive" or not independent:
+                known = True
             if actual != expected:
-                where = "public draft" if source == "archive" else "local metadata"
                 self.record(
                     source,
                     "conflict",
@@ -91,20 +106,31 @@ class IdentityChecks:
                     field,
                     f"Conflicting {field} for {label}. The {where} for {path} "
                     f"gives {actual!r}. The incoming ID is {expected!r}. "
-                    "Check the existing recording and its location. Correct the "
+                    + (
+                        "Use --force-latest to check the current draft. "
+                        if source == "archive" and where != "public draft"
+                        else ""
+                    )
+                    + "Check the existing recording and its location. Correct the "
                     "metadata or choose a distinct label before grouping these files.",
                 )
         if known:
             return
-        if draft is not None:
+        if path:
+            self.missing.add(path)
+        if independent:
+            detail = "Archive metadata cannot identify this local file by path alone."
+        elif draft is not None:
             context = "archive"
-            detail = "The public draft does not provide a single usable ID."
+            detail = f"The {archive} does not provide a single usable ID."
+            if archive != "public draft":
+                detail += " Use --allow-archive-lookup to check the current draft."
         elif self.draft is not None:
             detail = "No matching public draft evidence was available."
         else:
             detail = (
                 "The public draft was not checked. For a public Dandiset, "
-                "--archive-lookup can check dropped SHA-256 links."
+                "--allow-archive-lookup can check dropped SHA-256 links."
             )
         where = str(path) if path else "the empty folder"
         self.record(

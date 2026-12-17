@@ -70,6 +70,15 @@ def capture_all_logs(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG, logger="dandi")
 
 
+@pytest.fixture
+def unavailable_manifest(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Exercise existing Git and API cases without a cached or live S3 object."""
+    from ..support import manifest
+
+    monkeypatch.setattr(manifest, "cache_dir", lambda: tmp_path / "inventory-cache")
+    monkeypatch.setattr(manifest, "load_manifest", lambda *a, **kw: None)
+
+
 @pytest.fixture(autouse=True)
 def no_nwbinspector_etelemetry(monkeypatch: pytest.MonkeyPatch) -> None:
     """

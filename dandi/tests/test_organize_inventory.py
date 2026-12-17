@@ -16,6 +16,9 @@ from ..cli.cmd_organize import organize
 from ..pynwb_utils import make_nwb_file
 from ..support.git_inventory import GitInventory
 
+pytestmark = pytest.mark.usefixtures("unavailable_manifest")
+
+
 IDENTIFIED = "identifier: DANDI:000001\n"
 WARN = ["--identity-check", "ambiguous", "inventory", "warn"]
 
@@ -100,7 +103,7 @@ def test_inventory_before_writes(
     else:
         message = result.output + str(result.exception)
         assert result.exit_code == 1 and "[ambiguous inventory]" in message
-        assert "--archive-lookup" in message
+        assert "--allow-archive-lookup" in message
         assert "sub-x+y" in message.lower()
         assert not list(root.rglob("*.nwb"))
         assert (tmp_path / "incoming.nwb").is_file()
