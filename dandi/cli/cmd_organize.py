@@ -74,6 +74,15 @@ from ..support.identity import (
 @click.argument("paths", nargs=-1, type=click.Path(exists=True))
 @click.option("-J", "--jobs", type=int, help="Number of jobs during organization")
 @click.option(
+    "--acknowledge-removal",
+    "acknowledge_removals",
+    metavar="PATH",
+    multiple=True,
+    help="Confirm an intentional removal of a missing, untracked recording "
+    "from this local inventory. Give the exact path relative to the Dandiset "
+    "root. Repeat for each removal. A dry run only previews the change.",
+)
+@click.option(
     "--allow-archive-lookup",
     is_flag=True,
     help="Allow subject-specific public draft searches only when the available "
@@ -120,6 +129,7 @@ def organize(
     force_latest: bool = False,
     devel_debug: bool = False,
     identity_checks: IdentityRules = (),
+    acknowledge_removals: tuple[str, ...] = (),
 ) -> None:
     """(Re)organize NWB files according to their metadata.
 
@@ -205,4 +215,5 @@ def organize(
         allow_archive_lookup=allow_archive_lookup,
         force_latest=force_latest,
         identity_checks=identity_checks,
+        acknowledge_removals=acknowledge_removals,
     )

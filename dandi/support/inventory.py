@@ -40,6 +40,41 @@ class Checkout:
     local: set[str] = field(default_factory=set)
     searches: dict[str, dict] = field(default_factory=dict)
     problem: str | None = None
+    # Only this invocation can acknowledge missing paths. Keep them in the
+    # saved inventory until all placements have succeeded.
+    removals: frozenset[str] = frozenset()
+    preview: bool = False
+
+    def check_removals(self, root: Path, git_paths: set[str]) -> None:
+        """Accept only exact, previously recorded, absent paths outside Git."""
+        if self.problem:
+            raise OrganizeImpossibleError(
+                f"Cannot use --acknowledge-removal. {self.problem}"
+            )
+        for relative in sorted(self.removals):
+            error = f"Cannot use --acknowledge-removal for {relative!r}."
+            if relative in git_paths:
+                raise OrganizeImpossibleError(
+                    f"{error} Git still tracks this path. Restore it or commit "
+                    "its removal first."
+                )
+            if relative not in self.local:
+                raise OrganizeImpossibleError(
+                    f"{error} Specify an exact path from this local inventory, "
+                    "relative to the Dandiset root."
+                )
+            try:
+                (root / relative).lstat()
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                raise OrganizeImpossibleError(
+                    f"{error} Cannot verify that the recording is absent ({exc})."
+                ) from exc
+            raise OrganizeImpossibleError(
+                f"{error} The path still exists. A dropped git-annex link "
+                "counts as a recording."
+            )
 
     def read(self) -> None:
         try:
@@ -106,6 +141,10 @@ class Checkout:
             )
             self.save()
             raise
+        if self.removals:
+            # A new recording may have taken the same path.
+            self.local.difference_update(self.removals - targets)
+            self.save()
 
     def remember(
         self, subject: str, baseline: str | None, records: dict[str, dict]
@@ -116,11 +155,22 @@ class Checkout:
 
 
 @contextmanager
-def checkout(root: Path, *, required: bool) -> Iterator[Checkout | None]:
+def checkout(
+    root: Path,
+    *,
+    required: bool,
+    removals: frozenset[str] = frozenset(),
+    preview: bool = False,
+) -> Iterator[Checkout | None]:
     """Serialize changes to the local inventory through the end of placement."""
     try:
         identifier = draft_identifier(root)
-    except DraftInventoryError:
+    except DraftInventoryError as exc:
+        if removals:
+            raise OrganizeImpossibleError(
+                "Cannot use --acknowledge-removal without a local inventory "
+                f"for a registered public DANDI draft. {exc}"
+            ) from exc
         if required:
             raise
         yield None
@@ -130,7 +180,7 @@ def checkout(root: Path, *, required: bool) -> Iterator[Checkout | None]:
     key = [identifier, str(root.resolve()), stat.st_dev, stat.st_ino]
     digest = sha256(json.dumps(key).encode()).hexdigest()
     path = manifest.cache_dir() / f"checkout-v1-{digest}.json"
-    state = Checkout(identifier, path, key)
+    state = Checkout(identifier, path, key, removals=removals, preview=preview)
     lock = InterProcessLock(str(path.with_suffix(".lock")))
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

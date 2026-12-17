@@ -23,6 +23,7 @@ import os.path as op
 from pathlib import Path, PurePosixPath
 import posixpath
 import re
+import shlex
 import traceback
 import uuid
 
@@ -753,23 +754,45 @@ def _check_inventory(
     try:
         snapshot = git_inventory(root)
     except OrganizeImpossibleError as exc:
+        if state and state.removals:
+            raise OrganizeImpossibleError(
+                f"Cannot use --acknowledge-removal. {exc}"
+            ) from exc
         for context in sorted(set(contexts.values())):
             checks.inventory(context, root, str(exc), local_only=True)
         snapshot = GitInventory(set(), False)
 
     if state is not None:
+        if state.removals:
+            state.check_removals(root, snapshot.paths)
+            # Removing the last recording can leave an empty directory.
+            # Only ignore that directory for the acknowledged path. Git,
+            # other remembered paths and archive records still apply below.
+            subjects = labels["sub", None]
+            for relative in state.removals:
+                folder = relative.partition("/")[0]
+                subject = folder.removeprefix("sub-")
+                if (
+                    subject in subjects
+                    and not subjects[subject]
+                    and not any((root / folder).iterdir())
+                ):
+                    del subjects[subject]
         if state.problem:
             for context in sorted(set(contexts.values())):
                 checks.inventory(context, root, state.problem, local_only=True)
         # Git already accounts for tracked paths. The archive cannot account
         # for unpublished recordings that have disappeared from this copy.
-        tracked = snapshot.paths - snapshot.staged
-        state.local.difference_update(tracked)
-        for paths in labels.get(("sub", None), {}).values():
-            state.local.update(
-                {p.relative_to(root).as_posix() for p in paths} - tracked
-            )
+        if not state.preview:
+            tracked = snapshot.paths - snapshot.staged
+            state.local.difference_update(tracked)
+            for paths in labels.get(("sub", None), {}).values():
+                state.local.update(
+                    {p.relative_to(root).as_posix() for p in paths} - tracked
+                )
     local = state.local if state else set()
+    if state and state.removals:
+        local = local - state.removals
     for relative in sorted(snapshot.paths | local):
         folder, _, name = relative.partition("/")
         subject = folder.removeprefix("sub-")
@@ -780,8 +803,9 @@ def _check_inventory(
         if path not in labels["sub", None].get(subject, ()):
             detail = (
                 f"The recording {relative} was previously present locally and may be unpublished. "
-                "Restore it or reconcile the local inventory before adding files."
-                if relative in local
+                "Restore it or, if you removed it intentionally, retry with "
+                f"--acknowledge-removal {shlex.quote(relative)}."
+                if relative not in snapshot.paths
                 else f"The recording {relative} is tracked by Git but missing from this checkout. "
                 "Restore the path or commit its removal if intentional."
             )
@@ -807,6 +831,8 @@ def _check_inventory(
         try:
             public.state.save()
         except OrganizeImpossibleError as exc:
+            if public.state.removals:
+                raise
             public.state.problem = str(exc)
             for context in sorted(set(contexts.values())):
                 checks.inventory(context, root, str(exc), local_only=True)
@@ -1492,6 +1518,7 @@ def organize(
     identity_checks: IdentityRules = (),
     allow_archive_lookup: bool = False,
     force_latest: bool = False,
+    acknowledge_removals: Sequence[str] = (),
 ) -> None:
     in_place = False  # If we deduce that we are organizing in-place
     jobs = jobs or -1
@@ -1659,7 +1686,14 @@ def organize(
     force_latest = force_latest or archive_lookup
     originals = {row["path"]: row for row in metadata}
     with ExitStack() as placement:
-        state = placement.enter_context(checkout(root, required=force_latest))
+        state = placement.enter_context(
+            checkout(
+                root,
+                required=force_latest,
+                removals=frozenset(acknowledge_removals),
+                preview=files_mode is FileOperationMode.DRY,
+            )
+        )
         public = (
             PublicInventory(state, allow_archive_lookup, force_latest, draft_recordings)
             if state is not None
@@ -1731,7 +1765,10 @@ def organize(
         )
         skip_same = []
         acted_upon = []
-        if state is not None and files_mode is not FileOperationMode.DRY:
+        if state is not None and state.preview:
+            for relative in sorted(state.removals):
+                print(f"DRY: acknowledge removal of {relative}")
+        elif state is not None:
             targets = {Path(e["dandi_path"]).as_posix() for e in metadata}
             placement.enter_context(state.placing(root, targets))
 

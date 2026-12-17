@@ -135,12 +135,29 @@ The organizer uses the manifest's ETag to avoid downloading an unchanged
 copy. The archive generates manifests asynchronously, so even a freshly
 downloaded manifest can lag behind the draft.
 
-For each local copy of a registered draft, the organizer also remembers
-recording paths outside Git, including unpublished additions. If a known
-local path disappears, restore it or reconcile your local changes before
-retrying. For a tracked file, commit its removal if intentional. The
-archive cannot account for unpublished files that disappeared before the
-organizer saw them.
+Removing or renaming a local recording
+--------------------------------------
+
+For each local copy of a registered public draft, the organizer remembers
+recording paths outside Git, including unpublished additions.
+If a recording disappears, the organizer can stop the next addition to
+that subject.
+Even a live draft search cannot tell whether you meant to remove a file
+that you never uploaded.
+
+Restore the missing file if the removal was accidental.
+If you deliberately removed or renamed an untracked recording, retry with
+its old path relative to the Dandiset root.
+For example, to add a second session after removing the first, run::
+
+    dandi organize -f copy --acknowledge-removal sub-X+Y/sub-X+Y_ses-1.nwb session2.nwb
+
+Repeat :option:`--acknowledge-removal` for each missing path.
+The organizer updates the local inventory after successful placement.
+It still checks every other local recording and any matching archive
+records, including one at the old path.
+If Git tracks the file, restore it or commit the intentional removal
+instead. A git-annex link with dropped content still counts as present.
 
 Checking the current draft
 --------------------------
@@ -261,6 +278,14 @@ Options
     - ``simulate`` — A hierarchy of empty files at :option:`--dandiset-path` is
       created.  Note that the previous layout should be removed prior to this
       operation.
+
+.. option:: --acknowledge-removal <path>
+
+    Confirm that you intentionally removed one untracked recording from
+    this local copy. Give the exact missing path relative to the Dandiset
+    root. This option never deletes a file or changes the archive.
+    A dry run previews the removal and leaves the list of local paths
+    unchanged.
 
 .. option:: --allow-archive-lookup
 
