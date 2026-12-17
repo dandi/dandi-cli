@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime
@@ -779,12 +779,19 @@ class LocalDirectoryAsset(LocalAsset, Generic[P]):
         """
         ...
 
-    def iterfiles(self, include_dirs: bool = False) -> Iterator[P]:
-        """Yield all files within the directory"""
+    def iterfiles(
+        self,
+        include_dirs: bool = False,
+        *,
+        check_directory: Callable[[P], None] | None = None,
+    ) -> Iterator[P]:
+        """Yield files, optionally checking each subdirectory before descent."""
         dirs = deque([self.filetree])
         while dirs:
             for p in dirs.popleft().iterdir():
                 if p.is_dir():
+                    if check_directory is not None:
+                        check_directory(p)
                     dirs.append(p)
                     if include_dirs:
                         yield p

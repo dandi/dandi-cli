@@ -13,7 +13,7 @@ from .test_organize_init import initialize
 from .test_organize_inventory import IDENTIFIED
 from ..cli.cmd_upload import upload as command
 from ..consts import SyncMode
-from ..exceptions import UploadValidationError
+from ..exceptions import UploadError, UploadValidationError
 from ..support import manifest
 from ..upload import UploadValidation, upload
 
@@ -245,3 +245,46 @@ def test_sync_of_missing_ordinary_directory(child: Path, mocker: MockerFixture) 
     remote.get_assets_with_path_prefix.return_value = [removed]
     upload([child.parent / "gone"], sync=SyncMode.DO)
     remote.delete_assets.assert_called_once_with([removed], skip_missing=True)
+
+
+@pytest.mark.parametrize("evidence", ["marker", "metadata", "cache"])
+def test_zarr_cannot_include_nested_project(
+    child: Path, mocker: MockerFixture, evidence: str
+) -> None:
+    store = child.parent / "data.zarr"
+    array = store / "array"
+    array.mkdir(parents=True)
+    (array / "0").write_bytes(b"chunk")
+    project = child.rename(array / "project")
+    if evidence != "marker":
+        (project / ".dandi/organize-id").unlink()
+    if evidence == "metadata":
+        (project / "dandiset.yaml").write_text("identifier: DANDI:000002")
+    client = mocker.patch("dandi.upload.DandiAPIClient.for_dandi_instance")
+    remote = client.return_value.__enter__.return_value.get_dandiset.return_value
+    transfer = mocker.patch("dandi.upload.ZarrAsset.iter_upload")
+    with pytest.raises(UploadValidationError, match="nested Dandiset") as exc:
+        upload([store], validation=UploadValidation.SKIP, devel_debug=True, sync=True)
+    assert str(project) in str(exc.value)
+    transfer.assert_not_called()
+    remote.delete_assets.assert_not_called()
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_zarr_checks_ordinary_chunks(
+    child: Path, mocker: MockerFixture, interrupted: bool
+) -> None:
+    store = child.parent / "data.zarr"
+    array = store / "array"
+    array.mkdir(parents=True)
+    (array / ("0.dandidownload" if interrupted else "0")).write_bytes(b"chunk")
+    client = mocker.patch("dandi.upload.DandiAPIClient.for_dandi_instance")
+    remote = client.return_value.__enter__.return_value.get_dandiset.return_value
+    remote.get_asset_by_path.side_effect = BeforeTransfer
+    with pytest.raises(UploadError if interrupted else BeforeTransfer) as exc:
+        upload([store], validation=UploadValidation.SKIP, devel_debug=True)
+    if interrupted:
+        assert ".dandidownload" in str(exc.value)
+        remote.get_asset_by_path.assert_not_called()
+    else:
+        remote.get_asset_by_path.assert_called_once_with("data.zarr")

@@ -47,6 +47,7 @@ from .files import (
     GenericAsset,
     LocalAsset,
     LocalDirectoryAsset,
+    LocalZarrEntry,
     NWBAsset,
     ZarrAsset,
 )
@@ -96,13 +97,17 @@ def _partition_upload_assets(
     return selected, sorted(collapsed)
 
 
-def _check_dandidownload_paths(dfile: DandiFile) -> None:
-    """
-    Check if an asset contains .dandidownload paths and raise UploadError if found.
+def _check_zarr_directory(entry: LocalZarrEntry) -> None:
+    """A Zarr store is one asset. Omitting a subtree would change the store."""
+    if project_evidence(entry.filepath) is not None:
+        raise UploadValidationError(
+            f"Zarr store {entry.zarr_basepath} contains a nested Dandiset at "
+            f"{entry.filepath}. Move the project outside the store before uploading."
+        )
 
-    .dandidownload paths indicate incomplete or interrupted downloads and should not
-    be uploaded as they represent "garbage" data in the file structure.
-    """
+
+def _check_upload_paths(dfile: DandiFile) -> None:
+    """Reject interrupted downloads and projects embedded in directory assets."""
     # Check the main file path
     if DOWNLOAD_SUFFIX in str(dfile.filepath):
         raise UploadError(
@@ -112,7 +117,7 @@ def _check_dandidownload_paths(dfile: DandiFile) -> None:
 
     # For Zarr assets, check all internal paths
     if isinstance(dfile, ZarrAsset):
-        for entry in dfile.iterfiles():
+        for entry in dfile.iterfiles(check_directory=_check_zarr_directory):
             if DOWNLOAD_SUFFIX in str(entry):
                 raise UploadError(
                     f"Zarr asset contains {DOWNLOAD_SUFFIX} path which indicates "
@@ -467,8 +472,7 @@ def upload(
                         # without limiting [:50] it might cause some pyout indigestion
                         raise UploadError(str(exc)[:50])
 
-                # Check for .dandidownload paths that indicate incomplete downloads
-                _check_dandidownload_paths(dfile)
+                _check_upload_paths(dfile)
 
                 #
                 # Validate first, so we do not bother server at all if not kosher

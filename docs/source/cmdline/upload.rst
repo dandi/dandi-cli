@@ -35,6 +35,11 @@ and save its own :file:`dandiset.yaml`. Uploading the parent skips the new
 project and warns you.
 The parent's ``--sync`` also leaves draft assets under that path alone.
 
+Keep separate projects outside Zarr stores.
+The uploader treats a store as one asset and refuses to upload it if it
+finds a project inside.
+Skipping that directory would change the store.
+
 Keep :file:`.dandi/organize-id` with an unregistered project.
 If the marker disappears, a saved inventory on the same computer can still
 identify the project directory.
