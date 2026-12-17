@@ -61,12 +61,13 @@ jobs:
             instance_identifier: 'RRID:SCR_026700'
             doi_prefix: '10.82754'
           # Development setups: see "Development setups" in DEVELOPMENT.md
-          - os: ubuntu-latest
-            python: '3.11'
-            mode: dandi-api
-            dev_setup: zarr-publishing
-            dandi_archive: '3006'  # Allow publishing dandisets which contain zarrs
-            dandi_cli: '1988'      # Upload changes to a published Zarr as a new Zarr
+          # Left as an immediate example:
+          # - os: ubuntu-latest
+          #   python: '3.11'
+          #   mode: dandi-api
+          #   dev_setup: zarr-publishing
+          #   dandi_archive: '3006'  # Allow publishing dandisets which contain zarrs
+          #   dandi_cli: '1988'      # Upload changes to a published Zarr as a new Zarr
           - os: ubuntu-latest
             python: 3.14
             mode: obolibrary-only
