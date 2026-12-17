@@ -127,10 +127,10 @@ def upload(
     """
     Upload Dandiset files to DANDI Archive.
 
-    The target Dandiset to upload to must already be registered in the archive,
-    and a `dandiset.yaml` file must exist in the common ancestor of the given
-    paths (or the current directory, if no paths are specified) or a parent
-    directory thereof.
+    Select paths in one registered Dandiset. With no paths, upload the
+    Dandiset containing the current directory. Each project needs its own
+    dandiset.yaml with a registered identifier. Uploading a parent skips
+    nested projects, including when deleting remote files with --sync.
 
     Local Dandiset should pass validation.  For that, the assets should first
     be organized using the `dandi organize` command.

@@ -1,7 +1,7 @@
 """Classes/utilities for support of a dandiset"""
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 import os.path
 from pathlib import Path, PurePath, PurePosixPath
@@ -157,10 +157,18 @@ class Dandiset:
             )
         return id_
 
-    def assets(self, allow_all: bool = False) -> AssetView:
+    def assets(
+        self,
+        allow_all: bool = False,
+        *,
+        exclude_directory: Callable[[Path], bool] | None = None,
+    ) -> AssetView:
         data = {}
         for df in find_dandi_files(
-            self.path, dandiset_path=self.path, allow_all=allow_all
+            self.path,
+            dandiset_path=self.path,
+            allow_all=allow_all,
+            exclude_directory=exclude_directory,
         ):
             if isinstance(df, DandisetMetadataFile):
                 continue

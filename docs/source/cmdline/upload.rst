@@ -9,19 +9,38 @@
 
 Upload Dandiset files to DANDI Archive.
 
-The target Dandiset to upload to must already be registered in the archive, and
-a :file:`dandiset.yaml` file must exist in the common ancestor of the given
-paths (or the current directory, if no paths are specified) or a parent
-directory thereof.
+Select files or directories in one registered Dandiset.
+With no paths, the command uploads the Dandiset containing the current
+directory.
+By default, it considers :file:`*.nwb`, :file:`*.zarr` and
+:file:`*.ngff` assets and skips directories whose names start with a period.
+Use :ref:`dandi_organize` to prepare the files for validation.
+Validating Zarr assets requires the ``zarr`` extra
+(``pip install "dandi[zarr]"``).
 
-Local Dandisets should pass validation.  For that, the assets should first be
-organized using the :ref:`dandi_organize` command.  Validating Zarr assets
-requires the ``zarr`` extra (``pip install "dandi[zarr]"``).
+Choosing the destination
+------------------------
 
-By default, all :file:`*.nwb`, :file:`*.zarr`, and :file:`*.ngff` assets in the
-Dandiset (ignoring directories starting with a period) will be considered for
-the upload.  You can point to specific files you would like to validate and
-have uploaded.
+The uploader looks for the nearest project containing each selected path.
+That project needs its own :file:`dandiset.yaml` with a registered
+identifier.
+If you select paths from different projects, the command stops before
+contacting the archive.
+Upload each project separately.
+
+For example, suppose you start a new project inside a registered Dandiset
+with ``dandi organize --init-inventory``.
+Running ``dandi upload`` from the new project stops until you register it
+and save its own :file:`dandiset.yaml`. Uploading the parent skips the new
+project and warns you.
+The parent's ``--sync`` also leaves draft assets under that path alone.
+
+Keep :file:`.dandi/organize-id` with an unregistered project.
+If the marker disappears, a saved inventory on the same computer can still
+identify the project directory.
+Without the marker, the saved inventory or :file:`dandiset.yaml`, the
+uploader cannot distinguish that directory from an ordinary folder in its
+parent.
 
 Checking the current draft
 --------------------------

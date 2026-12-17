@@ -80,12 +80,28 @@ def incoming(tmp_path: Path, simple1_nwb_metadata: dict[str, Any]) -> NWBAsset:
 
 @pytest.mark.ai_generated
 @pytest.mark.parametrize("problem", ["conflict", "unverified", "inventory"])
+@pytest.mark.parametrize("nested", [False, True])
 def test_upload_checks_before_writes(
     remote: RemoteDandiset,
     incoming: NWBAsset,
     problem: str,
+    nested: bool,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    paths = [incoming.filepath]
+    endpoint = ASSETS
+    if nested:
+        child = tmp_path / "local"
+        (child / ".dandi").mkdir(parents=True)
+        (child / ".dandi/organize-id").write_text("local")
+        (child / "dandiset.yaml").write_text("identifier: DANDI:000002")
+        recording = child / TARGET
+        recording.parent.mkdir()
+        incoming.filepath.rename(recording)
+        monkeypatch.chdir(recording.parent)
+        paths = []
+        endpoint = "/dandisets/000002/versions/draft/assets/"
     get = Mock(
         return_value=page(row(OTHER, None if problem == "unverified" else "M-1"))
     )
@@ -98,7 +114,7 @@ def test_upload_checks_before_writes(
     monkeypatch.setattr(RemoteDandiset, "delete_assets", written)
     with pytest.raises(UploadValidationError) as exc:
         upload(
-            [incoming.filepath],
+            paths,
             sync=True,
             upload_dandiset_metadata=True,
             validation=UploadValidation.SKIP,
@@ -108,7 +124,7 @@ def test_upload_checks_before_writes(
         assert OTHER in str(exc.value)
     written.assert_not_called()
     get.assert_called_once()
-    assert get.call_args.args == (ASSETS,)
+    assert get.call_args.args == (endpoint,)
     assert get.call_args.kwargs["params"]["glob"] == "sub-m*1/*.nwb"
     assert get.call_args.kwargs["params"]["metadata"] == "true"
     assert not get.call_args.kwargs["allow_redirects"]

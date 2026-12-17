@@ -12,7 +12,7 @@ files that can be uploaded as assets to DANDI Archive.
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 import errno
 import os.path
 from pathlib import Path
@@ -79,6 +79,7 @@ def find_dandi_files(
     dandiset_path: str | Path | None = None,
     allow_all: bool = False,
     include_metadata: bool = False,
+    exclude_directory: Callable[[Path], bool] | None = None,
 ) -> Iterator[DandiFile]:
     """
     Yield all DANDI files at or under the paths in ``paths`` (which may be
@@ -115,6 +116,9 @@ def find_dandi_files(
         If true, the Dandiset's :file:`dandiset.yaml` file is returned as a
         `DandisetMetadataFile` instance.  If false, it is not returned at all
         (unless ``allow_all`` is true).
+    :param exclude_directory:
+        Skip matching directories below the Dandiset root before classifying
+        directory assets or discovering their contents.
     """
 
     # A pair of each file or directory being considered plus the most recent
@@ -150,6 +154,8 @@ def find_dandi_files(
                     bidsdd = bids
                     bids_roots.append(p)
                 path_queue.extend((q, bidsdd) for q in p.iterdir())
+            elif exclude_directory is not None and exclude_directory(p):
+                continue
             elif any(p.iterdir()):
                 try:
                     df = dandi_file(p, dandiset_path, bids_dataset_description=bidsdd)

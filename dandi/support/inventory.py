@@ -207,8 +207,8 @@ def _project_path(root: Path) -> Path:
     return manifest.cache_dir() / f"project-v1-{digest}.json"
 
 
-def find_organize_root(start: Path) -> Path:
-    """Stop at the nearest Dandiset, even if its inventory marker was lost."""
+def project_evidence(root: Path) -> Path | None:
+    """Locate a project boundary without trusting its metadata or inventory."""
 
     def present(path: Path) -> bool:
         # A broken link or a read error must not redirect files to a parent.
@@ -218,16 +218,26 @@ def find_organize_root(start: Path) -> Path:
             return False
         return True
 
+    for evidence in (root / INVENTORY_MARKER, root / dandiset_metadata_file):
+        if present(evidence):
+            return evidence
+    record = _project_path(root)
+    return record if present(record) else None
+
+
+def find_organize_root(start: Path) -> Path:
+    """Stop at the nearest Dandiset, even if its inventory marker was lost."""
     for root in (start, *start.parents):
         marker = root / INVENTORY_MARKER
         try:
-            if present(marker):
+            evidence = project_evidence(root)
+            if evidence == marker:
                 return root
-            if present(root / dandiset_metadata_file):
+            if evidence == root / dandiset_metadata_file:
                 return Dandiset(root).path_obj
             # A directory's inode can be reused. A cache entry alone cannot
             # authorize placement here or in an enclosing Dandiset.
-            if present(_project_path(root)):
+            if evidence is not None:
                 raise OrganizeImpossibleError(
                     f"Cannot determine the destination. A saved inventory exists "
                     f"for {root}, but {marker} is missing. Restore the original "
