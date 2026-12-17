@@ -74,6 +74,13 @@ from ..support.identity import (
 @click.argument("paths", nargs=-1, type=click.Path(exists=True))
 @click.option("-J", "--jobs", type=int, help="Number of jobs during organization")
 @click.option(
+    "--init-inventory",
+    is_flag=True,
+    help="Start a local recording inventory for a new, unregistered Dandiset. "
+    "Use once, before or with the first addition. The destination must be "
+    "empty except for an optional dandiset.yaml. No Git or archive access is needed.",
+)
+@click.option(
     "--acknowledge-removal",
     "acknowledge_removals",
     metavar="PATH",
@@ -131,6 +138,7 @@ def organize(
     devel_debug: bool = False,
     identity_checks: IdentityRules = (),
     acknowledge_removals: tuple[str, ...] = (),
+    init_inventory: bool = False,
 ) -> None:
     """(Re)organize NWB files according to their metadata.
 
@@ -217,4 +225,5 @@ def organize(
         force_latest=force_latest,
         identity_checks=identity_checks,
         acknowledge_removals=acknowledge_removals,
+        init_inventory=init_inventory,
     )

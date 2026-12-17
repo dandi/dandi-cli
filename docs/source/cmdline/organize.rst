@@ -94,10 +94,9 @@ For example, a session ID of ``day_1`` triggers this check even if the
 subject is ``Mouse7``. The check covers NWB files directly inside matching
 subject folders, including older spellings.
 
-An absent or empty destination accepts the first batch. After that,
-a directory of files alone cannot establish which paths should be
-present. For a new local project, organize the first batch together,
-verify the paths and commit them to Git before adding more recordings.
+An absent or empty destination accepts the first batch.
+After that, the files in a directory alone cannot show whether a recording
+or even a whole subject folder is missing.
 
 In a Git checkout, the organizer compares the last commit and index with
 the working directory. It includes visible additions since the commit.
@@ -108,6 +107,37 @@ If all incoming labels contain only letters and digits, the organizer
 still checks IDs in matching subject folders and stops on known missing
 local paths. Use ``--identity-check plain inventory error`` to require
 evidence of completeness for these labels too.
+
+Starting a new Dandiset without Git
+-----------------------------------
+
+If you plan to add recordings over time, start a local inventory before the
+first addition.
+For example, to start a new Dandiset called ``study`` and add two sessions
+on separate occasions, run::
+
+    dandi organize -d study --init-inventory
+    dandi organize -d study -f copy session1.nwb
+    dandi organize -d study -f copy session2.nwb
+
+You can also include the first recording in the initialization command.
+The destination can be absent, empty or contain only an unregistered
+:file:`dandiset.yaml`. Initialization never registers the Dandiset or sends
+an archive request.
+You cannot initialize an existing collection to bypass an inventory check.
+
+The organizer saves the paths in your private DANDI cache.
+It puts a random identifier in :file:`.dandi/organize-id` to associate this
+directory with the saved inventory.
+Keep both.
+Copying the directory does not give another copy a verified inventory.
+The organizer can detect missing files it has seen, including unpublished
+additions.
+It cannot detect a file added and removed between runs.
+
+Once you register the Dandiset and add its identifier to
+:file:`dandiset.yaml`, the organizer still checks for missing local files.
+It also needs a Git checkout or archive evidence for ambiguous additions.
 
 Using a public draft
 --------------------
@@ -138,8 +168,8 @@ downloaded manifest can lag behind the draft.
 Removing or renaming a local recording
 --------------------------------------
 
-For each local copy of a registered public draft, the organizer remembers
-recording paths outside Git, including unpublished additions.
+The organizer remembers unpublished recordings in an initialized project
+or a local copy of a registered public draft.
 If a recording disappears, the organizer can stop the next addition to
 that subject.
 Even a live draft search cannot tell whether you meant to remove a file
@@ -289,6 +319,12 @@ Options
     - ``simulate`` — A hierarchy of empty files at :option:`--dandiset-path` is
       created.  Note that the previous layout should be removed prior to this
       operation.
+
+.. option:: --init-inventory
+
+    Start tracking recording paths in a new, unregistered Dandiset before
+    or with the first addition. Without input files, only initialize the
+    inventory. A dry run leaves the project uninitialized.
 
 .. option:: --acknowledge-removal <path>
 

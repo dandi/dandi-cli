@@ -36,6 +36,7 @@ from .exceptions import OrganizeImpossibleError
 from .support.git_inventory import GitInventory, git_inventory
 from .support.identity import IdentityChecks, IdentityError, IdentityRules
 from .support.inventory import (
+    INVENTORY_MARKER,
     PublicInventory,
     archive_ids,
     checkout,
@@ -50,6 +51,7 @@ from .utils import (
     delayed,
     ensure_datetime,
     find_files,
+    find_parent_directory_containing,
     flattened,
     is_url,
     load_jsonl,
@@ -806,11 +808,16 @@ def _check_inventory(
         if state.problem:
             for context in sorted(set(contexts.values())):
                 checks.inventory(context, root, state.problem, local_only=True)
-        # Git already accounts for tracked paths. The archive cannot account
-        # for unpublished recordings that have disappeared from this copy.
+        # An initialized inventory must remain complete even if a project
+        # adopts Git and later loses its index. An ordinary registered
+        # checkout can rely on Git for paths already in its commit.
         if not state.preview:
             tracked = snapshot.paths - snapshot.staged
-            state.local.difference_update(tracked)
+            if state.unregistered:
+                state.local.update(snapshot.paths)
+                tracked = set()
+            else:
+                state.local.difference_update(tracked)
             for paths in labels.get(("sub", None), {}).values():
                 state.local.update(
                     {p.relative_to(root).as_posix() for p in paths} - tracked
@@ -848,8 +855,12 @@ def _check_inventory(
 
     if checks.blocked():
         return
+    if state is not None and state.unregistered:
+        # An explicitly initialized project has a local baseline only until
+        # registration. Its remembered paths were checked above.
+        return
     covered: set[str] = set()
-    if public is not None:
+    if public is not None and public.state.identifier:
         covered = _include_draft_recordings(
             root, public, contexts, snapshot.committed, labels, checks
         )
@@ -875,7 +886,7 @@ def _check_inventory(
             f"Cannot account for all paths for sub-{spellings[subject]}. "
             "Local files alone cannot show whether a recording or folder is missing. "
             "Use a Git checkout with its committed paths and index available. "
-            "For a new local project, verify the paths and commit them to Git.",
+            "For a new local Dandiset, use --init-inventory before the first addition.",
         )
 
 
@@ -1565,6 +1576,7 @@ def organize(
     allow_archive_lookup: bool = False,
     force_latest: bool = False,
     acknowledge_removals: Sequence[str] = (),
+    init_inventory: bool = False,
 ) -> None:
     in_place = False  # If we deduce that we are organizing in-place
     jobs = jobs or -1
@@ -1577,15 +1589,47 @@ def organize(
             "--files-mode needs to be one of 'copy/move' for the rewrite option to work"
         )
 
+    if dandiset_path is None and init_inventory:
+        dandiset_path = os.curdir
     if dandiset_path is None:
         dandiset = Dandiset.find(os.curdir)
-        if not dandiset:
+        if dandiset:
+            dandiset_path = dandiset.path
+        elif project := find_parent_directory_containing(INVENTORY_MARKER):
+            dandiset_path = str(project)
+        else:
             raise ValueError(
                 "No --dandiset-path was provided, and no dandiset was found "
                 "in/above current directory"
             )
-        dandiset_path = dandiset.path
-        del dandiset
+
+    root = Path(dandiset_path).absolute()
+    # Keep the original explicit archive_lookup API as a required search.
+    force_latest = force_latest or archive_lookup
+    if init_inventory:
+        if (
+            force_latest
+            or acknowledge_removals
+            or files_mode is FileOperationMode.SIMULATE
+        ):
+            raise ValueError(
+                "--init-inventory cannot be combined with --force-latest, "
+                "--acknowledge-removal or --files-mode simulate."
+            )
+        if not paths:
+            preview = files_mode is FileOperationMode.DRY
+            if not preview and not op.lexists(root):
+                root.mkdir(parents=True)
+            with checkout(
+                root, required=False, initialize=True, preview=preview
+            ) as new:
+                if preview:
+                    print(f"DRY: initialize local inventory at {root}")
+                else:
+                    assert new is not None
+                    new.initialize(root)
+                    lgr.info("Initialized a local recording inventory at %s", root)
+            return
 
     # Early checks to not wait to fail
     if files_mode is FileOperationMode.SIMULATE:
@@ -1727,9 +1771,6 @@ def organize(
     if from_export:
         _verify_supplied_ids(metadata)
 
-    root = Path(dandiset_path).absolute()
-    # Keep the original explicit archive_lookup API as a required search.
-    force_latest = force_latest or archive_lookup
     originals = {row["path"]: row for row in metadata}
     with ExitStack() as placement:
         state = placement.enter_context(
@@ -1738,10 +1779,16 @@ def organize(
                 required=force_latest,
                 removals=frozenset(acknowledge_removals),
                 preview=files_mode is FileOperationMode.DRY,
+                initialize=init_inventory,
             )
         )
         public = (
-            PublicInventory(state, allow_archive_lookup, force_latest, draft_recordings)
+            PublicInventory(
+                state,
+                allow_archive_lookup and bool(state.identifier),
+                force_latest,
+                draft_recordings,
+            )
             if state is not None
             else None
         )
@@ -1811,10 +1858,20 @@ def organize(
         )
         skip_same = []
         acted_upon = []
+        if init_inventory:
+            if files_mode is FileOperationMode.DRY:
+                print(f"DRY: initialize local inventory at {root}")
+            elif state is None:
+                # The destination did not exist until planning succeeded.
+                state = placement.enter_context(
+                    checkout(root, required=False, initialize=True)
+                )
         if state is not None and state.preview:
             for relative in sorted(state.removals):
                 print(f"DRY: acknowledge removal of {relative}")
         elif state is not None:
+            if init_inventory:
+                state.initialize(root)
             targets = {Path(e["dandi_path"]).as_posix() for e in metadata}
             placement.enter_context(state.placing(root, targets))
 

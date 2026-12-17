@@ -10,11 +10,15 @@ import json
 import os
 from pathlib import Path
 import re
+from uuid import uuid4
 
 from fasteners import InterProcessLock
+from ruamel.yaml.error import YAMLError
 
 from . import manifest
 from .organize import DraftInventoryError, draft_identifier, draft_identity
+from ..consts import dandiset_metadata_file
+from ..dandiset import Dandiset
 from ..exceptions import OrganizeImpossibleError
 
 
@@ -44,6 +48,8 @@ class Checkout:
     # saved inventory until all placements have succeeded.
     removals: frozenset[str] = frozenset()
     preview: bool = False
+    unregistered: bool = False
+    initialized_here: bool = False
 
     def check_removals(
         self, root: Path, git_paths: set[str], subjects: set[str]
@@ -83,15 +89,43 @@ class Checkout:
                 "counts as a recording."
             )
 
-    def read(self) -> None:
+    def initialize(self, root: Path) -> None:
+        """Bind this private inventory to a new directory after planning succeeds."""
+        _check_new_destination(root)
+        if self.path != _project_path(root) or self.path.exists():
+            raise OrganizeImpossibleError(
+                "This directory changed or already has a local inventory. "
+                "Check the destination before using --init-inventory."
+            )
+        self.save()
+        marker = root / INVENTORY_MARKER
         try:
-            state = manifest.read_json(self.path)
-        except FileNotFoundError:
-            return
-        if state["key"] != self.key:
-            raise ValueError("Wrong Dandiset or checkout")
+            # Only the random token goes in the Dandiset. Never overwrite
+            # another initializer or follow a pre-existing .dandi symlink.
+            marker.parent.mkdir(mode=0o700)
+            with marker.open("x", encoding="ascii") as fp:
+                fp.write(self.key[1])
+        except OSError as exc:
+            # The inventory is still empty and private to this initializer.
+            # Do not leave a reservation if the destination was read-only.
+            self.path.unlink(missing_ok=True)
+            raise OrganizeImpossibleError(f"Cannot initialize {marker}: {exc}") from exc
+
+    def read(self) -> None:
+        state = manifest.read_json(self.path)
+        # Registration gives a local project an archive to check, without
+        # losing the unpublished paths remembered before registration.
+        saved = state["key"]
+        if (
+            not isinstance(saved, list)
+            or saved[1:] != self.key[1:]
+            or (not self.initialized_here and saved != self.key)
+        ):
+            raise ValueError("Wrong checkout or inventory identifier")
+        if saved[0] and self.unregistered:
+            raise ValueError("This Dandiset was registered. Restore its metadata")
         local = state["local"]
-        searches = state["searches"]
+        searches = state["searches"] if saved[0] == self.key[0] else {}
         if not isinstance(local, list) or not isinstance(searches, dict):
             raise ValueError("Invalid inventory")
         if not all(isinstance(p, str) and recording_path(p) for p in local):
@@ -161,6 +195,85 @@ class Checkout:
             self.searches[subject] = dict(baseline=baseline, records=records)
 
 
+INVENTORY_MARKER = Path(".dandi/organize-id")
+
+
+def _project_path(root: Path) -> Path:
+    # Find the private record even if the project has been renamed or its
+    # marker has gone missing. The token in the record detects inode reuse.
+    stat = root.stat()
+    location = [stat.st_dev, stat.st_ino, getattr(stat, "st_birthtime", None)]
+    digest = sha256(json.dumps(location).encode()).hexdigest()
+    return manifest.cache_dir() / f"project-v1-{digest}.json"
+
+
+def _project_token(marker: Path) -> str:
+    try:
+        if marker.is_symlink() or marker.parent.is_symlink() or not marker.is_file():
+            raise ValueError("Expected a regular file")
+        with marker.open("rb") as fp:
+            token = fp.read(33).decode("ascii")
+        if not re.fullmatch("[0-9a-f]{32}", token):
+            raise ValueError("Invalid inventory identifier")
+        return token
+    except (OSError, ValueError) as exc:
+        raise OrganizeImpossibleError(
+            f"Cannot verify {marker}. Restore the original inventory identifier."
+        ) from exc
+
+
+def _unregistered(root: Path) -> bool:
+    """Do not let incomplete or malformed registration metadata imply a new project."""
+    file = root / dandiset_metadata_file
+    if file.is_symlink():
+        return False
+    try:
+        metadata = Dandiset(root, allow_empty=True).metadata
+    except (ValueError, OSError, YAMLError):
+        return False
+    return _unregistered_metadata(metadata)
+
+
+def _unregistered_metadata(metadata: object) -> bool:
+    if metadata is None:
+        return True
+    if not isinstance(metadata, dict):
+        return False
+    archive_fields = {
+        "id",
+        "identifier",
+        "version",
+        "manifestLocation",
+        "repository",
+        "url",
+        "assetsSummary",
+        "datePublished",
+        "publishedBy",
+    }
+    return all(
+        isinstance(record, dict) and archive_fields.isdisjoint(record)
+        for record in (metadata, metadata.get("dandiset", {}))
+    )
+
+
+def _check_new_destination(root: Path) -> None:
+    if not os.path.lexists(root):
+        return
+    if (
+        not root.is_dir()
+        or any(
+            p.name != dandiset_metadata_file or not p.is_file() for p in root.iterdir()
+        )
+        or not _unregistered(root)
+    ):
+        raise OrganizeImpossibleError(
+            "Use --init-inventory only before the first addition to a new "
+            "Dandiset. Choose an empty directory or one containing only an "
+            "unregistered dandiset.yaml. For a public draft, use "
+            "--allow-archive-lookup instead."
+        )
+
+
 @contextmanager
 def checkout(
     root: Path,
@@ -168,31 +281,76 @@ def checkout(
     required: bool,
     removals: frozenset[str] = frozenset(),
     preview: bool = False,
+    initialize: bool = False,
 ) -> Iterator[Checkout | None]:
     """Serialize changes to the local inventory through the end of placement."""
-    try:
-        identifier = draft_identifier(root)
-    except DraftInventoryError as exc:
+    if initialize:
+        _check_new_destination(root)
+    if not root.exists():
+        if required:
+            raise DraftInventoryError(
+                "Cannot check a public draft without dandiset.yaml."
+            )
         if removals:
             raise OrganizeImpossibleError(
-                "Cannot use --acknowledge-removal without a local inventory "
-                f"for a registered public DANDI draft. {exc}"
-            ) from exc
-        if required:
-            raise
+                "Cannot use --acknowledge-removal without a local inventory."
+            )
         yield None
         return
 
-    stat = root.stat()
-    key = [identifier, str(root.resolve()), stat.st_dev, stat.st_ino]
-    digest = sha256(json.dumps(key).encode()).hexdigest()
-    path = manifest.cache_dir() / f"checkout-v1-{digest}.json"
-    state = Checkout(identifier, path, key, removals=removals, preview=preview)
+    marker = root / INVENTORY_MARKER
+    path = _project_path(root)
+    project = initialize or os.path.lexists(marker) or path.exists()
+    unregistered = initialize
+    if initialize:
+        if path.exists():
+            raise OrganizeImpossibleError(
+                f"Cannot reset the existing inventory at {path} with --init-inventory."
+            )
+        identifier = ""
+    else:
+        try:
+            identifier = draft_identifier(root)
+        except DraftInventoryError as exc:
+            if required:
+                raise
+            if project:
+                identifier = ""
+                unregistered = _unregistered(root)
+            elif removals:
+                raise OrganizeImpossibleError(
+                    f"Cannot use --acknowledge-removal without a local inventory. {exc}"
+                ) from exc
+            else:
+                yield None
+                return
+
+    key: list
+    if project:
+        token = uuid4().hex if initialize else ""
+        # Never expose a previous archive's searches to another instance.
+        key = [identifier or ("" if unregistered else "other"), token]
+    else:
+        stat = root.stat()
+        key = [identifier, str(root.resolve()), stat.st_dev, stat.st_ino]
+        digest = sha256(json.dumps(key).encode()).hexdigest()
+        path = manifest.cache_dir() / f"checkout-v1-{digest}.json"
+    state = Checkout(
+        identifier,
+        path,
+        key,
+        removals=removals,
+        preview=preview,
+        unregistered=unregistered,
+        initialized_here=project,
+    )
     lock = InterProcessLock(str(path.with_suffix(".lock")))
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         acquired = lock.acquire(timeout=10)
     except OSError as exc:
+        if initialize:
+            raise OrganizeImpossibleError(f"Cannot initialize {path}: {exc}") from exc
         state.problem = f"Cannot open the local recording inventory at {path}: {exc}"
         yield state
         return
@@ -203,7 +361,18 @@ def checkout(
         )
     try:
         try:
-            state.read()
+            if not initialize:
+                if project:
+                    state.key[1] = _project_token(marker)
+                state.read()
+        except OrganizeImpossibleError as exc:
+            state.problem = str(exc)
+        except FileNotFoundError:
+            if project:
+                state.problem = (
+                    f"Missing local inventory at {path}. Restore this project's "
+                    "saved inventory before organizing more recordings."
+                )
         except (KeyError, TypeError, ValueError, OSError) as exc:
             state.problem = (
                 f"Cannot verify the local recording inventory at {path} ({exc}). "
