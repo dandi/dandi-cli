@@ -11,7 +11,7 @@ import requests
 from ruamel.yaml.error import YAMLError
 from yarl import URL
 
-from ..consts import known_instances
+from ..consts import DANDISET_ID_REGEX, EmbargoStatus, known_instances
 from ..dandiset import Dandiset
 from ..exceptions import OrganizeImpossibleError
 
@@ -21,31 +21,91 @@ class DraftInventoryError(OrganizeImpossibleError):
 
 
 def draft_identifier(root: Path) -> str:
-    """Avoid sending a subject query to the wrong archive or version."""
+    """Accept an ID alone, but never ignore evidence of another draft or archive."""
     try:
         md = Dandiset(root).metadata
-        if not isinstance(md, dict):
-            raise ValueError
-        # Dandiset.identifier strips arbitrary archive prefixes. Check the
-        # original value before directing any request to the public API.
-        nested = md.get("dandiset", {})
-        raw = md.get("identifier")
-        if isinstance(nested, dict):
-            raw = nested.get("identifier") or raw
-        if not isinstance(raw, str) or not re.fullmatch(r"(?:DANDI:)?[0-9]{6}", raw):
-            raise ValueError
-        identifier = raw.removeprefix("DANDI:")
-        if md.get("version", "draft") != "draft" or md.get("id") not in (
-            None,
-            f"DANDI:{identifier}/draft",
-        ):
-            raise ValueError
-        return identifier
     except (ValueError, OSError, YAMLError) as exc:
         raise DraftInventoryError(
-            "--archive-lookup requires a public DANDI draft identifier in "
-            "dandiset.yaml at the destination. Check the archive and version."
+            "Cannot read the draft identifier from dandiset.yaml at the destination."
         ) from exc
+    if not isinstance(md, dict) or not isinstance(md.get("dandiset", {}), dict):
+        raise DraftInventoryError("Invalid Dandiset metadata in dandiset.yaml.")
+
+    # Dandiset.identifier strips arbitrary archive prefixes. Check both the
+    # current and legacy locations, which can coexist after a metadata update.
+    records = (md, md.get("dandiset", {}))
+    ids = set()
+    for record in records:
+        if "identifier" in record:
+            raw = record["identifier"]
+            if not isinstance(raw, str) or not re.fullmatch(
+                rf"(?:DANDI:)?{DANDISET_ID_REGEX}", raw
+            ):
+                raise DraftInventoryError("Invalid DANDI identifier in dandiset.yaml.")
+            ids.add(raw.removeprefix("DANDI:"))
+    if len(ids) != 1:
+        raise DraftInventoryError(
+            "A public draft lookup requires one consistent DANDI identifier in "
+            "dandiset.yaml at the destination."
+        )
+    identifier = ids.pop()
+    for record in records:
+        _check_draft_metadata(record, identifier)
+    return identifier
+
+
+def _check_draft_metadata(md: dict, identifier: str) -> None:
+    """Check local metadata without following links or querying the archive."""
+    instance = known_instances["dandi"]
+    draft = f"DANDI:{identifier}/draft"
+    gui = instance.gui
+    urls = (
+        f"{gui}/dandiset/{identifier}/draft",
+        f"{gui}/{identifier}/draft",  # Legacy public URLs
+        f"{gui}/dandiset/{identifier}",
+    )
+    assets = f"{instance.api}/dandisets/{identifier}/versions/draft/assets"
+    locations = md.get("manifestLocation", [])
+    url = md.get("url", urls[0])
+    repository = md.get("repository", gui)
+    if (
+        md.get("version", "draft") != "draft"
+        or md.get("id", draft) != draft
+        or not isinstance(url, str)
+        or url.removesuffix("/") not in urls
+        or not isinstance(repository, str)
+        or repository.removesuffix("/") != gui
+        or not isinstance(locations, list)
+        or any(
+            not isinstance(path, str) or path.removesuffix("/") != assets
+            for path in locations
+        )
+    ):
+        raise DraftInventoryError(
+            "The archive, identifier or version in dandiset.yaml does not match "
+            "a draft on the public DANDI Archive."
+        )
+
+    access = md.get("access", [])
+    if isinstance(access, dict):
+        access = [access]  # Older Dandisets used a single access record.
+    if (
+        not isinstance(access, list)
+        or any(
+            not isinstance(item, dict)
+            or item.get("status") not in ("dandi:OpenAccess", "open")
+            for item in access
+        )
+        or any(
+            md.get(key, EmbargoStatus.OPEN.value) != EmbargoStatus.OPEN.value
+            for key in ("embargoStatus", "embargo_status")
+        )
+        or md.get("embargoed", False) is not False
+    ):
+        raise DraftInventoryError(
+            "Access in dandiset.yaml is restricted or unclear. "
+            "Cannot request a public draft inventory."
+        )
 
 
 def draft_recordings(identifier: str, label: str) -> Iterator[tuple[str, dict | None]]:
