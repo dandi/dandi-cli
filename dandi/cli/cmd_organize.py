@@ -73,11 +73,18 @@ from ..support.identity import (
 @click.argument("paths", nargs=-1, type=click.Path(exists=True))
 @click.option("-J", "--jobs", type=int, help="Number of jobs during organization")
 @click.option(
-    "--archive-lookup",
+    "--allow-archive-lookup",
     is_flag=True,
-    help="Send subject search patterns to the public DANDI draft API to check "
-    "each incoming subject, including recordings missing from the destination. "
-    "Requires a DANDI draft ID in dandiset.yaml.",
+    help="Allow subject-specific public draft searches only when the available "
+    "inventory or IDs are insufficient. The search sends a subject pattern.",
+)
+@click.option(
+    "--force-latest",
+    "--archive-lookup",
+    "force_latest",
+    is_flag=True,
+    help="Require a live public draft search for each incoming subject, even "
+    "with complete local evidence. Sends subject patterns to the archive.",
 )
 @click.option(
     "--identity-check",
@@ -93,8 +100,7 @@ from ..support.identity import (
     "differ, unverified means an ID is unknown, and inventory means recording "
     "paths may be missing. Use plain for local labels with only letters and "
     "digits, ambiguous for other local labels, or archive for draft evidence. "
-    "Ambiguous additions need a complete local snapshot or an explicit "
-    "draft check with --archive-lookup. Add --identity-check plain "
+    "Ambiguous additions need a complete inventory. Add --identity-check plain "
     "inventory error to require completeness for plain additions too. "
     "Repeat as needed. Warnings allow placement and can mix different IDs.",
 )
@@ -109,7 +115,8 @@ def organize(
     media_files_mode: CopyMode | None,
     update_external_file_paths: bool,
     jobs: int | None,
-    archive_lookup: bool = False,
+    allow_archive_lookup: bool = False,
+    force_latest: bool = False,
     devel_debug: bool = False,
     identity_checks: IdentityRules = (),
 ) -> None:
@@ -166,10 +173,16 @@ def organize(
     its metadata with dandi ls while the content is available. The CLI
     can then verify IDs offline using the same link path and checksum.
 
-    With --archive-lookup, the command checks the public draft for missing
-    recordings in the relevant subject folders, even when all local files
-    are readable. It can verify dropped git-annex content if the SHA-256
-    key matches the draft. It stops if it cannot complete a required check.
+    For a registered DANDI draft, the command tries to refresh the public
+    manifest using only the Dandiset ID. A saved manifest or complete Git
+    checkout can supply paths when the network is unavailable. The manifest
+    can lag behind draft edits. Upload checks the target draft separately.
+
+    Use --allow-archive-lookup to permit subject searches for missing
+    evidence, or --force-latest to require a current draft search. These
+    options send subject patterns. A matching dropped SHA-256 link can
+    identify the archived content. Archive IDs can be edited separately
+    from IDs in the NWB file.
 
     You can visit https://dandiarchive.org for a growing collection of
     (re)organized dandisets.
@@ -186,6 +199,7 @@ def organize(
         media_files_mode=media_files_mode,
         required_fields=required_fields,
         jobs=jobs,
-        archive_lookup=archive_lookup,
+        allow_archive_lookup=allow_archive_lookup,
+        force_latest=force_latest,
         identity_checks=identity_checks,
     )

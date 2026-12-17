@@ -18,6 +18,8 @@ from ..metadata import nwb
 from ..misctypes import DUMMY_DANDI_ETAG
 from ..pynwb_utils import make_nwb_file
 
+pytestmark = pytest.mark.usefixtures("unavailable_manifest")
+
 
 def _run(root: Path, mode: str, source: Path, *extra: str) -> None:
     result = CliRunner().invoke(

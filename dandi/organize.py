@@ -14,6 +14,7 @@ from __future__ import annotations
 import binascii
 from collections import Counter, defaultdict
 from collections.abc import Callable, Sequence
+from contextlib import ExitStack
 from copy import deepcopy
 from enum import StrEnum
 from functools import cache
@@ -31,15 +32,16 @@ from . import get_logger
 from .consts import NWB_ID_FIELDS, dandi_layout_fields
 from .dandiset import Dandiset
 from .exceptions import OrganizeImpossibleError
-from .support.git_inventory import git_inventory
-from .support.identity import IdentityChecks, IdentityRules
-from .support.organize import (
-    DraftInventoryError,
-    draft_identifier,
-    draft_identity,
-    draft_recordings,
-    matches_annex_key,
+from .support.git_inventory import GitInventory, git_inventory
+from .support.identity import IdentityChecks, IdentityError, IdentityRules
+from .support.inventory import (
+    PublicInventory,
+    archive_ids,
+    checkout,
+    sanitize_label,
+    subject_key,
 )
+from .support.organize import annex_sha256, draft_recordings, matches_annex_key
 from .utils import (
     AnyPath,
     Parallel,
@@ -551,7 +553,7 @@ def _sanitize_label(value: str) -> str:
 
     This is the same as ``dandischema.utils.sanitize_label``.
     """
-    return re.sub(r"[^0-9a-zA-Z+]", "+", value)
+    return sanitize_label(value)
 
 
 def _sanitize_value(value: str, field: str) -> str:
@@ -656,78 +658,83 @@ def _verify_supplied_ids(metadata: list[dict]) -> None:
 
 
 def _include_draft_recordings(
-    root: Path, subjects: set[str], labels: _ExistingLabels, evidence: dict[Path, dict]
-) -> None:
-    """Retain evidence from completed pages even if a later page fails."""
-    identifier = draft_identifier(root)
-    warned = False
+    root: Path,
+    public: PublicInventory,
+    contexts: dict[str, str],
+    committed: bool,
+    labels: _ExistingLabels,
+    checks: IdentityChecks,
+) -> set[str]:
+    """Add missing paths and check archive evidence independently of local IDs."""
+    public.prepare(set(contexts))
+    covered: set[str] = set()
     folders: dict[str, set[str]] = defaultdict(set)
     for existing in labels.get(("sub", None), {}):
         folders[_sanitize_label(existing).lower()].add(existing)
-    for label in sorted(subjects):
-        for relative, md in draft_recordings(identifier, label):
-            # The Archive wildcard also matches slashes and arbitrary strings.
-            # Keep only direct recordings in the requested subject scope.
-            folder, sep, name = relative.partition("/")
-            subject = folder.removeprefix("sub-")
-            if (
-                not sep
-                or "/" in name
-                or not name.endswith(".nwb")
-                or not folder.startswith("sub-")
-                or _sanitize_label(subject).lower() != label
-            ):
-                continue
-            if "\x00" in relative or "\\" in relative:
-                raise OrganizeImpossibleError(
-                    f"Invalid public draft path {relative!r}."
-                )
-            path = root / folder / name
-            if path.parent != root / folder or path.name != name:
-                raise OrganizeImpossibleError(
-                    f"Invalid public draft path {relative!r}."
-                )
+    warned = False
+    for key, context in sorted(contexts.items()):
+        required = context != "plain" or (context, "inventory") in checks.actions
+        listing = public.listing(key, need_coverage=required and not committed)
+        if listing is None:
+            continue
+        if listing.problem:
+            checks.inventory("archive", root, listing.problem)
+        # A failed live request already has its own archive finding.
+        covered.add(key)
+        if checks.draft is None:
+            checks.draft = {}
+        for relative, sources in listing.records.items():
+            subject = relative.partition("/")[0][4:]
+            path = root / relative
             local = path in labels["sub", None].get(subject, ())
-            if local and path.is_file():
-                continue
-            if not local and not warned:
-                lgr.warning(
-                    "This local Dandiset is missing recordings from the public draft of "
-                    "Dandiset %s, including %s. Checking these paths requires archive "
-                    "requests. For future additions, use an up-to-date checkout of the "
-                    "original Dandiset. Git-annex content can remain dropped.",
-                    identifier,
-                    relative,
-                )
-                warned = True
-            if not isinstance(md, dict) or md.get("path") != relative:
-                raise OrganizeImpossibleError(
-                    f"Cannot verify the draft metadata path for {relative!r}."
-                )
-            if local:
-                # A matching path alone cannot identify a dropped local file.
-                if matches_annex_key(root, path, md):
-                    evidence[path] = draft_identity(md)
-                continue
-
-            identity = draft_identity(md)
-            folders[label].add(subject)
-            if len(folders[label]) != 1:
-                raise OrganizeImpossibleError(
-                    f"Multiple subject spellings across the destination and draft of "
-                    f"Dandiset {identifier} could match sub-{label}. "
-                    "Check the original Dandiset before adding files."
-                )
-            _register_recording(labels, subject, path)
-            evidence[path] = identity
+            source, md = sources[0]
+            if not local:
+                if not warned:
+                    lgr.warning(
+                        "This local Dandiset is missing recordings listed in the %s of "
+                        "Dandiset %s, including %s. For future additions, use an "
+                        "up-to-date checkout of the original Dandiset. "
+                        "Git-annex content can remain dropped.",
+                        source,
+                        public.state.identifier,
+                        relative,
+                    )
+                    warned = True
+                names = folders[key]
+                names.add(subject)
+                if len(names) != 1:
+                    raise OrganizeImpossibleError(
+                        f"Multiple subject spellings across the destination and {source} "
+                        f"of Dandiset {public.state.identifier} could match sub-{subject}. "
+                        "Check the original Dandiset before adding files."
+                    )
+                _register_recording(labels, subject, path)
+            elif path.is_file() or not all(
+                matches_annex_key(root, path, record) for _, record in sources
+            ):
+                # Archive metadata cannot identify a replacement by path alone.
+                checks.independent.add(path)
+            checks.sources[path] = source
+            checks.draft[path] = archive_ids(md)
+            if len(sources) > 1:
+                checks.overlaps[path] = [
+                    (name, archive_ids(record)) for name, record in sources[1:]
+                ]
+    return covered
 
 
 def _check_inventory(
-    root: Path, metadata: list[dict], labels: _ExistingLabels, checks: IdentityChecks
+    root: Path,
+    metadata: list[dict],
+    labels: _ExistingLabels,
+    checks: IdentityChecks,
+    *,
+    public: PublicInventory | None = None,
 ) -> None:
     """Require path coverage separately from evidence about known recordings."""
     contexts: dict[str, str] = {}
     spellings: dict[str, str] = {}
+    state = public.state if public else None
     for row in metadata:
         spelling = _sanitize_label(str(row["subject_id"]))
         subject = spelling.lower()
@@ -747,53 +754,69 @@ def _check_inventory(
         snapshot = git_inventory(root)
     except OrganizeImpossibleError as exc:
         for context in sorted(set(contexts.values())):
-            checks.inventory(context, root, str(exc))
-        snapshot = None
+            checks.inventory(context, root, str(exc), local_only=True)
+        snapshot = GitInventory(set(), False)
 
-    if snapshot:
-        for relative in sorted(snapshot.paths):
-            folder, _, name = relative.partition("/")
-            subject = folder.removeprefix("sub-")
-            key = _sanitize_label(subject).lower()
-            if key not in contexts:
-                continue
-            path = root / folder / name
-            if path not in labels["sub", None].get(subject, ()):
-                checks.inventory(
-                    contexts[key],
-                    root,
-                    f"The recording {relative} is tracked by Git but missing from this checkout. "
-                    "Restore the path or commit its removal if intentional.",
-                )
-                # A draft cannot establish that a missing local version matches
-                # the one uploaded. Keep the path reserved even in warning mode.
-                _register_recording(labels, subject, path)
-            elif relative in snapshot.unresolved:
-                checks.inventory(
-                    contexts[key],
-                    root,
-                    f"Git has unresolved changes for {relative}. "
-                    "Check for a staged removal or merge conflict before organizing.",
-                )
+    if state is not None:
+        if state.problem:
+            for context in sorted(set(contexts.values())):
+                checks.inventory(context, root, state.problem, local_only=True)
+        # Git already accounts for tracked paths. The archive cannot account
+        # for unpublished recordings that have disappeared from this copy.
+        tracked = snapshot.paths - snapshot.staged
+        state.local.difference_update(tracked)
+        for paths in labels.get(("sub", None), {}).values():
+            state.local.update(
+                {p.relative_to(root).as_posix() for p in paths} - tracked
+            )
+    local = state.local if state else set()
+    for relative in sorted(snapshot.paths | local):
+        folder, _, name = relative.partition("/")
+        subject = folder.removeprefix("sub-")
+        key = _sanitize_label(subject).lower()
+        if key not in contexts:
+            continue
+        path = root / folder / name
+        if path not in labels["sub", None].get(subject, ()):
+            detail = (
+                f"The recording {relative} was previously present locally and may be unpublished. "
+                "Restore it or reconcile the local inventory before adding files."
+                if relative in local
+                else f"The recording {relative} is tracked by Git but missing from this checkout. "
+                "Restore the path or commit its removal if intentional."
+            )
+            checks.inventory(contexts[key], root, detail, local_only=True)
+            # Even a warning must not authorize overwriting a reserved path.
+            _register_recording(labels, subject, path)
+        elif relative in snapshot.unresolved:
+            checks.inventory(
+                contexts[key],
+                root,
+                f"Git has unresolved changes for {relative}. "
+                "Check for a staged removal or merge conflict before organizing.",
+                local_only=True,
+            )
 
     if checks.blocked():
-        checks.draft = None
         return
-    if checks.draft is not None:
+    covered: set[str] = set()
+    if public is not None:
+        covered = _include_draft_recordings(
+            root, public, contexts, snapshot.committed, labels, checks
+        )
         try:
-            _include_draft_recordings(root, set(contexts), labels, checks.draft)
-        except DraftInventoryError as exc:
-            checks.inventory("archive", root, str(exc))
-        return
+            public.state.save()
+        except OrganizeImpossibleError as exc:
+            public.state.problem = str(exc)
+            for context in sorted(set(contexts.values())):
+                checks.inventory(context, root, str(exc), local_only=True)
 
-    if snapshot is None or not root.exists() or not any(root.iterdir()):
-        return
-    # Organizing is relative to the local snapshot. The draft may have
-    # changed since checkout, so upload must check the server separately.
-    if snapshot.committed:
+    if not root.exists() or not any(root.iterdir()) or snapshot.committed:
         return
     for subject, context in contexts.items():
-        if context == "plain" and (context, "inventory") not in checks.actions:
+        if subject in covered or (
+            context == "plain" and (context, "inventory") not in checks.actions
+        ):
             continue
         checks.inventory(
             context,
@@ -1231,14 +1254,36 @@ def _get_non_unique_paths(metadata):
     return non_unique
 
 
+def _request_missing_ids(
+    root: Path, public: PublicInventory | None, checks: IdentityChecks
+) -> bool:
+    """Replan once per unresolved subject a draft search can actually help."""
+    if public is None or not public.allow_lookup:
+        return False
+    if any(p.finding != "unverified" for p in checks.problems.values()):
+        return False
+    needed = (
+        {
+            subject_key(path.relative_to(root).as_posix())
+            for path in checks.missing
+            if not op.lexists(path) or (not path.is_file() and annex_sha256(root, path))
+        }
+        - public.searched.keys()
+        - public.requested
+    )
+    public.requested.update(needed)
+    return bool(needed)
+
+
 def _distinguish_existing_sessions(
     root: Path,
     metadata: list[dict],
     originals: dict[str, dict],
     lookup: Callable[[Path], dict],
-    archive: dict[Path, dict],
+    checks: IdentityChecks,
 ) -> None:
     """Name a later session without changing an existing sessionless filename."""
+    archive = checks.draft or {}
     changed = False
     for row in metadata:
         incoming = originals[row["path"]]
@@ -1253,7 +1298,14 @@ def _distinguish_existing_sessions(
 
         # A warning about questionable evidence must not justify selecting
         # a new path. Require one explicit, distinct earlier session.
-        evidence = [md for md in (lookup(target), archive.get(target)) if md]
+        local = lookup(target)
+        if target in checks.independent and not local.get("session_id"):
+            raise OrganizeImpossibleError(
+                f"Insufficient evidence to distinguish sessions at occupied path {target}. "
+                "Verify the local session ID before reusing the filename."
+            )
+        evidence = [md for md in (local, archive.get(target)) if md]
+        evidence.extend(md for _, md in checks.overlaps.get(target, ()))
         subjects = {
             owner
             for md in evidence
@@ -1300,6 +1352,101 @@ def _distinguish_existing_sessions(
             )
 
 
+def _plan_recordings(
+    root: Path,
+    metadata: list[dict],
+    originals: dict[str, dict],
+    public: PublicInventory | None,
+    required_fields: Sequence[str] | None,
+    identity_checks: IdentityRules,
+) -> list[dict]:
+    """Resolve names and reserve existing paths before any local writes."""
+
+    @cache
+    def lookup(path: Path) -> dict:
+        # Avoid heavy import by importing within function:
+        from .metadata.nwb import get_cached_annex_ids, get_metadata
+
+        try:
+            if path.is_file():
+                local_metadata: dict = get_metadata(path)
+                return local_metadata
+            return get_cached_annex_ids(path)
+        except Exception as exc:
+            lgr.warning("Cannot read identity metadata for %s: %s", path, exc)
+        return {}
+
+    while True:
+        checks = IdentityChecks(identity_checks, None)
+        labels = get_existing_labels(root)
+        _check_inventory(root, metadata, labels, checks, public=public)
+        try:
+            planned = create_unique_filenames_from_metadata(
+                metadata,
+                required_fields=required_fields,
+                existing_labels=labels,
+                lookup=lookup,
+                identity_checks=checks,
+            )
+        except IdentityError:
+            if _request_missing_ids(root, public, checks):
+                continue
+            raise
+        archive = checks.draft or {}
+        if public and public.allow_lookup:
+            # A missing session ID matters only at an occupied sessionless
+            # target. The proposed filename accounts for modalities, legacy
+            # labels, other incoming files, and --required-field.
+            for row in planned:
+                target = root / row["dandi_path"]
+                if (
+                    originals[row["path"]].get("session_id")
+                    and "ses" not in _get_entities(row["dandi_filename"])
+                    and (target in archive or target.is_symlink())
+                    and not archive.get(target, {}).get("session_id")
+                    and not lookup(target).get("session_id")
+                ):
+                    checks.missing.add(target)
+            if _request_missing_ids(root, public, checks):
+                continue
+        metadata = planned
+        _distinguish_existing_sessions(
+            root,
+            metadata,
+            originals,
+            lookup,
+            checks,
+        )
+        break
+
+    existing = []
+    for row in metadata:
+        target = root / row["dandi_path"]
+        if op.lexists(target):
+            if op.realpath(row["path"]) != op.realpath(target):
+                existing.append(str(target))
+        elif target in archive:
+            raise OrganizeImpossibleError(
+                f"{row['dandi_path']} already exists in the {checks.sources[target]}. "
+                "Check the original Dandiset before adding files."
+            )
+        elif target in labels.get(("sub", None), {}).get(row["subject_id"], ()):
+            raise OrganizeImpossibleError(
+                f"{row['dandi_path']} is already tracked by Git or the local inventory. "
+                "Restore the missing path."
+            )
+    if existing:
+        examples = ", ".join(existing[:5])
+        if len(existing) > 5:
+            examples += " and more"
+        raise OrganizeImpossibleError(
+            f"Cannot place recordings at occupied paths: {examples}. "
+            "Check for duplicate recordings and verify the session IDs. "
+            "Use --required-field to include a distinguishing field."
+        )
+    return metadata
+
+
 def detect_link_type(srcfile: AnyPath, destdir: AnyPath) -> FileOperationMode:
     """
     Determine what type of links the filesystem will let us make from the file
@@ -1343,24 +1490,11 @@ def organize(
     jobs: int | None = None,
     archive_lookup: bool = False,
     identity_checks: IdentityRules = (),
+    allow_archive_lookup: bool = False,
+    force_latest: bool = False,
 ) -> None:
     in_place = False  # If we deduce that we are organizing in-place
     jobs = jobs or -1
-
-    # will come handy when dry becomes proper separate option
-    def dry_print(msg):
-        print(f"DRY: {msg}")
-
-    if files_mode is FileOperationMode.DRY:
-
-        def act(func, *args, **kwargs):
-            dry_print(f"{func.__name__} {args}, {kwargs}")
-
-    else:
-
-        def act(func, *args, **kwargs):
-            lgr.debug("%s %s %s", func.__name__, args, kwargs)
-            return func(*args, **kwargs)
 
     if update_external_file_paths and files_mode not in [
         FileOperationMode.COPY,
@@ -1418,7 +1552,6 @@ def organize(
     if from_export:
         # Our dumps of metadata
         metadata = load_jsonl(paths[0])
-        link_test_file = metadata[0]["path"]
     else:
         paths = list(find_files(r"\.nwb\Z", paths=paths))
         duplicates = [path for path, count in Counter(paths).items() if count > 1]
@@ -1432,7 +1565,6 @@ def organize(
                 msg,
             )
             paths = list(set(paths))
-        link_test_file = paths[0] if paths else None
         if not update_external_file_paths and files_mode in (
             FileOperationMode.COPY,
             FileOperationMode.MOVE,
@@ -1516,188 +1648,152 @@ def organize(
         else:
             raise AssertionError(f"Unhandled OrganizeInvalid member: {invalid!r}")
 
+    if not metadata:
+        lgr.info("No recordings to organize.")
+        return
     if from_export:
         _verify_supplied_ids(metadata)
 
     root = Path(dandiset_path).absolute()
-    archive: dict[Path, dict] = {}
-    checks = IdentityChecks(identity_checks, archive if archive_lookup else None)
-    labels = get_existing_labels(root)
-    _check_inventory(root, metadata, labels, checks)
-
-    @cache
-    def lookup(path: Path) -> dict:
-        # Avoid heavy import by importing within function:
-        from .metadata.nwb import get_cached_annex_ids, get_metadata
-
-        try:
-            if path.is_file():
-                local_metadata: dict = get_metadata(path)
-                return local_metadata
-            return get_cached_annex_ids(path)
-        except Exception as exc:
-            lgr.warning("Cannot read identity metadata for %s: %s", path, exc)
-        return {}
-
-    # Keep original IDs separate from the normalized labels used in filenames.
+    # Keep the original explicit archive_lookup API as a required search.
+    force_latest = force_latest or archive_lookup
     originals = {row["path"]: row for row in metadata}
-    metadata = create_unique_filenames_from_metadata(
-        metadata,
-        required_fields=required_fields,
-        existing_labels=labels,
-        lookup=lookup,
-        identity_checks=checks,
-    )
-
-    _distinguish_existing_sessions(root, metadata, originals, lookup, archive)
-
-    # update metadata with external_file information:
-    external_files_missing_in_nwbfiles = [
-        len(m["external_file_objects"]) == 0 for m in metadata
-    ]
-
-    if all(external_files_missing_in_nwbfiles) and update_external_file_paths:
-        lgr.warning(
-            "--update-external-file-paths specified but no external_files found "
-            "linked to any nwbfile found in %s",
-            paths,
+    with ExitStack() as placement:
+        state = placement.enter_context(checkout(root, required=force_latest))
+        public = (
+            PublicInventory(state, allow_archive_lookup, force_latest, draft_recordings)
+            if state is not None
+            else None
         )
-    elif not all(external_files_missing_in_nwbfiles) and not update_external_file_paths:
-        files_list = [
-            metadata[no]["path"]
-            for no, a in enumerate(external_files_missing_in_nwbfiles)
-            if not a
+        metadata = _plan_recordings(
+            root, metadata, originals, public, required_fields, identity_checks
+        )
+
+        # update metadata with external_file information:
+        external_files_missing_in_nwbfiles = [
+            len(m["external_file_objects"]) == 0 for m in metadata
         ]
-        raise ValueError(
-            "--update-external-file-paths option not specified but found "
-            "external media files linked to the nwbfiles "
-            f"{', '.join(files_list)}"
-        )
 
-    if update_external_file_paths and media_files_mode is None:
-        media_files_mode = CopyMode.SYMLINK
-        lgr.warning(
-            "--media-files-mode not specified, setting to recommended mode: 'symlink'"
-        )
-
-    # look for multiple nwbfiles linking to one video:
-    if media_files_mode is CopyMode.MOVE:
-        videos_list = []
-        for meta in metadata:
-            for ext_ob in meta["external_file_objects"]:
-                videos_list.extend(ext_ob.get("external_files", []))
-        if len(set(videos_list)) < len(videos_list):
+        if all(external_files_missing_in_nwbfiles) and update_external_file_paths:
+            lgr.warning(
+                "--update-external-file-paths specified but no external_files found "
+                "linked to any nwbfile found in %s",
+                paths,
+            )
+        elif (
+            not all(external_files_missing_in_nwbfiles)
+            and not update_external_file_paths
+        ):
+            files_list = [
+                metadata[no]["path"]
+                for no, a in enumerate(external_files_missing_in_nwbfiles)
+                if not a
+            ]
             raise ValueError(
-                "multiple nwbfiles linked to one video file, "
-                "provide 'media_files_mode' as copy/symlink/hardlink"
+                "--update-external-file-paths option not specified but found "
+                "external media files linked to the nwbfiles "
+                f"{', '.join(files_list)}"
             )
 
-    metadata = _create_external_file_names(metadata)
-
-    # Verify first that the target paths do not exist yet, and fail if they do
-    # Note: in "simulate" mode we do early check as well, so this would be
-    # duplicate but shouldn't hurt
-    existing = []
-    for e in metadata:
-        dandi_fullpath = op.join(dandiset_path, e["dandi_path"])
-        if root / e["dandi_path"] in archive and not op.lexists(dandi_fullpath):
-            raise OrganizeImpossibleError(
-                f"{e['dandi_path']} already exists in the public draft. "
-                "Check the original Dandiset before adding files."
+        if update_external_file_paths and media_files_mode is None:
+            media_files_mode = CopyMode.SYMLINK
+            lgr.warning(
+                "--media-files-mode not specified, setting to recommended mode: 'symlink'"
             )
-        if root / e["dandi_path"] in labels.get(("sub", None), {}).get(
-            e["subject_id"], ()
-        ) and not op.lexists(dandi_fullpath):
-            raise OrganizeImpossibleError(
-                f"{e['dandi_path']} is already tracked by Git. Restore the missing path."
-            )
-        if op.lexists(dandi_fullpath):
-            # It might be the same file, then we would not complain
-            if not (
-                op.realpath(e["path"])
-                == op.realpath(op.join(dandiset_path, e["dandi_path"]))
-            ):
-                existing.append(dandi_fullpath)
-            # TODO: it might happen that with "move" we are renaming files
-            # so there is an existing, which also gets moved away "first"
-            # May be we should RF so the actual loop below would be first done
-            # "dry", collect info on what is actually to be done, and then we would complain here
-    if existing:
-        examples = ", ".join(existing[:5])
-        if len(existing) > 5:
-            examples += " and more"
-        raise OrganizeImpossibleError(
-            f"Cannot place recordings at occupied paths: {examples}. "
-            "Check for duplicate recordings and verify the session IDs. "
-            "Use --required-field to include a distinguishing field."
-        )
 
-    # Do not create the destination or even probe link support before the checks.
-    if not op.lexists(dandiset_path):
-        act(os.makedirs, dandiset_path)
-    if files_mode is FileOperationMode.AUTO:
-        files_mode = detect_link_type(link_test_file, dandiset_path)
+        # look for multiple nwbfiles linking to one video:
+        if media_files_mode is CopyMode.MOVE:
+            videos_list = []
+            for meta in metadata:
+                for ext_ob in meta["external_file_objects"]:
+                    videos_list.extend(ext_ob.get("external_files", []))
+            if len(set(videos_list)) < len(videos_list):
+                raise ValueError(
+                    "multiple nwbfiles linked to one video file, "
+                    "provide 'media_files_mode' as copy/symlink/hardlink"
+                )
 
-    # we should take additional care about paths if both top_path and
-    # provided paths are relative
-    use_abs_paths = op.isabs(dandiset_path) or any(
-        op.isabs(e["path"]) for e in metadata
-    )
-    skip_same = []
-    acted_upon = []
-    for e in metadata:
-        dandi_path = e["dandi_path"]
-        dandi_fullpath = op.join(dandiset_path, dandi_path)
-        dandi_abs_fullpath = (
-            op.abspath(dandi_fullpath)
-            if not op.isabs(dandi_fullpath)
-            else dandi_fullpath
-        )
-        dandi_dirpath = op.dirname(dandi_fullpath)  # could be sub-... subdir
+        metadata = _create_external_file_names(metadata)
 
-        e_path = e["path"]
-        e_abs_path = e_path
-
-        if not op.isabs(e_path):
-            e_abs_path = op.abspath(e_path)
-            if use_abs_paths:
-                e_path = e_abs_path
-            elif (
-                files_mode is FileOperationMode.SYMLINK
-            ):  # path should be relative to the target
-                e_path = op.relpath(e_abs_path, dandi_dirpath)
-
-        if dandi_abs_fullpath == e_abs_path:
-            lgr.debug("Skipping %s since the same in source/destination", e_path)
-            skip_same.append(e)
-            continue
-        elif files_mode is FileOperationMode.SYMLINK and op.realpath(
-            dandi_abs_fullpath
-        ) == op.realpath(e_abs_path):
-            lgr.debug(
-                "Skipping %s since mode is symlink and both resolve to the same path",
-                e_path,
-            )
-            skip_same.append(e)
-            continue
-
-        if (
-            files_mode is FileOperationMode.DRY
-        ):  # TODO: this is actually a files_mode on top of modes!!!?
-            dry_print(f"{e_path} -> {dandi_path}")
-        else:
-            if not op.lexists(dandi_dirpath):
-                os.makedirs(dandi_dirpath)
-            if files_mode is FileOperationMode.SIMULATE:
-                os.symlink(e_path, dandi_fullpath)
+        # Do not create the destination or even probe link support before the checks.
+        if not op.lexists(dandiset_path):
+            if files_mode is FileOperationMode.DRY:
+                print(f"DRY: os.makedirs {dandiset_path}")
             else:
-                with cache_entries.transfer(
-                    originals[e["path"]],
-                    Path(dandi_abs_fullpath),
-                    copying=files_mode is FileOperationMode.COPY,
-                ):
-                    files_mode.as_copy_mode().copy(e_path, dandi_fullpath)
-                acted_upon.append(e)
+                os.makedirs(dandiset_path)
+        if files_mode is FileOperationMode.AUTO:
+            files_mode = detect_link_type(metadata[0]["path"], dandiset_path)
+
+        # we should take additional care about paths if both top_path and
+        # provided paths are relative
+        use_abs_paths = op.isabs(dandiset_path) or any(
+            op.isabs(e["path"]) for e in metadata
+        )
+        skip_same = []
+        acted_upon = []
+        if state is not None and files_mode is not FileOperationMode.DRY:
+            targets = {Path(e["dandi_path"]).as_posix() for e in metadata}
+            placement.enter_context(state.placing(root, targets))
+
+        for e in metadata:
+            dandi_path = e["dandi_path"]
+            dandi_fullpath = op.join(dandiset_path, dandi_path)
+            dandi_abs_fullpath = (
+                op.abspath(dandi_fullpath)
+                if not op.isabs(dandi_fullpath)
+                else dandi_fullpath
+            )
+            dandi_dirpath = op.dirname(dandi_fullpath)  # could be sub-... subdir
+
+            e_path = e["path"]
+            e_abs_path = e_path
+
+            if not op.isabs(e_path):
+                e_abs_path = op.abspath(e_path)
+                if use_abs_paths:
+                    e_path = e_abs_path
+                elif (
+                    files_mode is FileOperationMode.SYMLINK
+                ):  # path should be relative to the target
+                    e_path = op.relpath(e_abs_path, dandi_dirpath)
+
+            if dandi_abs_fullpath == e_abs_path:
+                lgr.debug("Skipping %s since the same in source/destination", e_path)
+                skip_same.append(e)
+                continue
+            elif files_mode is FileOperationMode.SYMLINK and op.realpath(
+                dandi_abs_fullpath
+            ) == op.realpath(e_abs_path):
+                lgr.debug(
+                    "Skipping %s since mode is symlink and both resolve to the same path",
+                    e_path,
+                )
+                skip_same.append(e)
+                continue
+
+            if (
+                files_mode is FileOperationMode.DRY
+            ):  # TODO: this is actually a files_mode on top of modes!!!?
+                print(f"DRY: {e_path} -> {dandi_path}")
+            else:
+                if not op.lexists(dandi_dirpath):
+                    os.makedirs(dandi_dirpath)
+                if files_mode is FileOperationMode.SIMULATE:
+                    os.symlink(e_path, dandi_fullpath)
+                else:
+                    with cache_entries.transfer(
+                        originals[e["path"]],
+                        Path(dandi_abs_fullpath),
+                        copying=files_mode is FileOperationMode.COPY,
+                    ):
+                        files_mode.as_copy_mode().copy(e_path, dandi_fullpath)
+                    acted_upon.append(e)
+        if state is not None and files_mode is FileOperationMode.MOVE:
+            for row in acted_upon:
+                source = Path(row["path"]).absolute()
+                if source.is_relative_to(root) and not op.lexists(source):
+                    state.local.discard(source.relative_to(root).as_posix())
+            state.save()
 
     cache_entries.prime()
     if acted_upon and in_place:

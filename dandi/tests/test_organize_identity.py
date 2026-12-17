@@ -17,6 +17,8 @@ from ..consts import dandiset_metadata_file
 from ..metadata.nwb import get_metadata
 from ..pynwb_utils import make_nwb_file
 
+pytestmark = pytest.mark.usefixtures("unavailable_manifest")
+
 
 def _organize(root: Path, *paths: Path) -> Result:
     return CliRunner().invoke(

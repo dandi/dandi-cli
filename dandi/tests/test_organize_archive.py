@@ -19,6 +19,9 @@ from ..metadata.util import extract_wasDerivedFrom
 from ..pynwb_utils import make_nwb_file
 from ..support.organize import draft_identity, draft_recordings
 
+pytestmark = pytest.mark.usefixtures("unavailable_manifest")
+
+
 API = "https://api.dandiarchive.org/api/dandisets/000001/versions/draft/assets/"
 
 

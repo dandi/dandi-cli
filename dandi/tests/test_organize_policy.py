@@ -14,6 +14,8 @@ from ..organize import create_unique_filenames_from_metadata, get_existing_label
 from ..pynwb_utils import make_nwb_file
 from ..support.identity import IdentityError
 
+pytestmark = pytest.mark.usefixtures("unavailable_manifest")
+
 
 @pytest.mark.ai_generated
 @pytest.mark.parametrize(
