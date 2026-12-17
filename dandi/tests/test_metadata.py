@@ -327,7 +327,7 @@ def test_timedelta2duration(td: timedelta, duration: str) -> None:
 @pytest.mark.parametrize(
     "filename, metadata",
     [
-        (
+        pytest.param(
             "metadata2asset.json",
             {
                 "contentSize": 69105,
@@ -367,7 +367,7 @@ def test_timedelta2duration(td: timedelta, duration: str) -> None:
                 "path": "/test/path",
             },
         ),
-        (
+        pytest.param(
             "metadata2asset_simple1.json",
             {
                 "contentSize": 69105,
