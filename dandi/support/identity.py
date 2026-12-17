@@ -61,7 +61,10 @@ class IdentityChecks:
         if context == "archive":
             advice = "Check the draft identifier and connection before retrying --force-latest. "
         elif not local_only:
-            advice = "For a public draft, try --allow-archive-lookup to check for missing paths. "
+            advice = (
+                "If dandiset.yaml identifies a public draft on the production "
+                "DANDI Archive, try --allow-archive-lookup to check for missing paths. "
+            )
         self.record(
             context,
             "inventory",
@@ -129,8 +132,9 @@ class IdentityChecks:
             detail = "No matching public draft evidence was available."
         else:
             detail = (
-                "The public draft was not checked. For a public Dandiset, "
-                "--allow-archive-lookup can check dropped SHA-256 links."
+                "The public draft was not checked. For a public draft on the "
+                "production DANDI Archive, --allow-archive-lookup can check "
+                "dropped SHA-256 links."
             )
         where = str(path) if path else "the empty folder"
         self.record(

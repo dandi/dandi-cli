@@ -120,6 +120,13 @@ if the metadata indicates restricted access, a published version or a
 different archive. The anonymous request discloses the Dandiset ID.
 It sends no credentials, incoming subject labels or local paths.
 
+If you work on another archive, set ``DANDI_INSTANCE`` to its name or URL.
+For example, set ``DANDI_INSTANCE=dandi-sandbox`` for the sandbox.
+The organizer then skips both production requests and saved production
+evidence, even if the Dandiset ID also exists on the public archive.
+Use a complete Git checkout in this case.
+Public draft searches require the production archive.
+
 The manifest can reveal a subject folder missing from a partial download.
 The organizer warns about missing recordings, reserves their paths and
 checks their archived IDs. If the refresh fails, it can use a saved

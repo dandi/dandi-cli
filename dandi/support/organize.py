@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Iterator
+import os
 from pathlib import Path
 import re
 
@@ -20,8 +21,21 @@ class DraftInventoryError(OrganizeImpossibleError):
     """The draft listing could not establish which recording paths exist."""
 
 
+def _require_public_instance() -> None:
+    # get_instance() performs network discovery, even for known instances.
+    production = known_instances["dandi"]
+    selected = os.environ.get("DANDI_INSTANCE", production.name)
+    if selected != production.name and selected.rstrip("/") not in production.urls():
+        raise DraftInventoryError(
+            "Public draft lookup requires the production DANDI Archive. "
+            "Check DANDI_INSTANCE and set it to dandi only for a production draft. "
+            "For other archives, use a complete Git checkout without --force-latest."
+        )
+
+
 def draft_identifier(root: Path) -> str:
     """Accept an ID alone, but never ignore evidence of another draft or archive."""
+    _require_public_instance()
     try:
         md = Dandiset(root).metadata
     except (ValueError, OSError, YAMLError) as exc:
@@ -108,14 +122,22 @@ def _check_draft_metadata(md: dict, identifier: str) -> None:
         )
 
 
+def _anonymous(request: requests.PreparedRequest) -> requests.PreparedRequest:
+    """An explicit auth handler keeps Requests from using .netrc credentials."""
+    return request
+
+
 def draft_recordings(identifier: str, label: str) -> Iterator[tuple[str, dict | None]]:
     """List a subject's possible spellings without fetching individual assets."""
+    _require_public_instance()
     url = (
         f"{known_instances['dandi'].api}/dandisets/{identifier}/versions/draft/assets/"
     )
 
     def fetch(params: dict[str, str]) -> requests.Response:
-        return requests.get(url, params=params, timeout=10, allow_redirects=False)
+        return requests.get(
+            url, params=params, timeout=10, allow_redirects=False, auth=_anonymous
+        )
 
     for row in checked_draft_assets(url, identifier, label, fetch):
         yield row["path"], row.get("metadata")

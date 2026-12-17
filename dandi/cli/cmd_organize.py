@@ -175,9 +175,11 @@ def organize(
     can then verify IDs offline using the same link path and checksum.
 
     For a registered DANDI draft, the command tries to refresh the public
-    manifest using only the Dandiset ID. A saved manifest or complete Git
-    checkout can supply paths when the network is unavailable. The manifest
-    can lag behind draft edits. Upload checks the target draft separately.
+    manifest using only the Dandiset ID. Setting DANDI_INSTANCE to another
+    archive disables public requests and reuse of saved production records.
+    A saved manifest or complete Git checkout can supply paths offline.
+    The manifest can lag behind draft edits. Upload checks the target draft
+    separately.
 
     Use --allow-archive-lookup to permit subject searches for missing
     evidence, or --force-latest to require a current draft search. These
