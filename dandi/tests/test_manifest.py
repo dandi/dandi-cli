@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from hashlib import sha256
 import json
 import os
@@ -31,19 +30,9 @@ ASSET = dict(
 TAG = {"ETag": '"manifest-one"'}
 
 
-@pytest.fixture
-def server(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> Iterator[responses.RequestsMock]:
-    monkeypatch.setattr(manifest, "cache_dir", lambda: tmp_path / "cache")
-    monkeypatch.setenv("DANDI_CACHE", "")
-    with responses.RequestsMock() as mock:
-        yield mock
-
-
 @pytest.mark.ai_generated
 def test_whole_manifest(
-    monkeypatch: pytest.MonkeyPatch, server: responses.RequestsMock
+    monkeypatch: pytest.MonkeyPatch, manifest_server: responses.RequestsMock
 ) -> None:
     monkeypatch.setattr(
         requests.sessions, "get_netrc_auth", Mock(side_effect=AssertionError)
@@ -57,9 +46,9 @@ def test_whole_manifest(
         dict(path="sub-X/no-id.nwb", identifier="five"),
     ]
     body = json.dumps(rows, ensure_ascii=False, indent=1).encode()
-    server.get(URL, body=body, headers=TAG)
-    server.get(URL, status=304)
-    server.get(URL, json=[], headers={"ETag": '"manifest-two"'})
+    manifest_server.get(URL, body=body, headers=TAG)
+    manifest_server.get(URL, status=304)
+    manifest_server.get(URL, json=[], headers={"ETag": '"manifest-two"'})
     first = manifest.load_manifest("000001")
     assert first and not first.cached and first.revision == sha256(body).hexdigest()
     assert first.records == {PATH: ASSET, "sub-X/no-id.nwb": rows[-1]}
@@ -71,13 +60,13 @@ def test_whole_manifest(
     assert manifest.load_manifest("000001") == first
     offline = manifest.load_manifest("000001", offline=True)
     assert offline and offline.cached and offline.records == first.records
-    assert len(server.calls) == 2
+    assert len(manifest_server.calls) == 2
     second = manifest.load_manifest("000001")
     assert second and not second.records and second.revision != first.revision
     offline = manifest.load_manifest("000001", offline=True)
     assert offline and offline.records == {} and offline.revision == second.revision
-    assert len(server.calls) == 3
-    for n, call in enumerate(server.calls):
+    assert len(manifest_server.calls) == 3
+    for n, call in enumerate(manifest_server.calls):
         req = call.request
         assert req.url == URL and req.method == "GET" and not req.body
         assert {"Authorization", "Cookie", "Proxy-Authorization"}.isdisjoint(
@@ -93,9 +82,9 @@ def test_whole_manifest(
 @pytest.mark.parametrize(
     "identifier", ["000001/draft", "000001?label", "../001", "１２３４５６", "123"]
 )
-def test_invalid_id(server: responses.RequestsMock, identifier: str) -> None:
+def test_invalid_id(manifest_server: responses.RequestsMock, identifier: str) -> None:
     assert manifest.load_manifest(identifier) is None
-    assert not server.calls
+    assert not manifest_server.calls
 
 
 @pytest.mark.ai_generated
@@ -120,36 +109,38 @@ def test_invalid_id(server: responses.RequestsMock, identifier: str) -> None:
         json.dumps([dict(ASSET, path="sub-A/\0.nwb")]).encode(),
     ],
 )
-def test_invalid_inventory(server: responses.RequestsMock, body: bytes) -> None:
-    server.get(URL, body=body)
+def test_invalid_inventory(
+    manifest_server: responses.RequestsMock, body: bytes
+) -> None:
+    manifest_server.get(URL, body=body)
     assert manifest.load_manifest("000001") is None
     assert manifest.load_manifest("000001", offline=True) is None
     assert not manifest.cache_dir().exists()
 
 
 @pytest.mark.ai_generated
-def test_failed_refresh(server: responses.RequestsMock) -> None:
-    server.get(URL, body=requests.Timeout())
-    server.get(URL, json=[ASSET], headers=TAG)
-    server.get(URL, status=302, headers={"Location": "https://example.com/"})
-    server.get(URL, status=206, json=[])
-    server.get(URL, status=403)
-    server.get(URL, body=requests.ConnectionError())
-    server.get(URL, body=b"[")
-    server.get(URL, body=b"[]", headers={"Content-Length": "12"})
+def test_failed_refresh(manifest_server: responses.RequestsMock) -> None:
+    manifest_server.get(URL, body=requests.Timeout())
+    manifest_server.get(URL, json=[ASSET], headers=TAG)
+    manifest_server.get(URL, status=302, headers={"Location": "https://example.com/"})
+    manifest_server.get(URL, status=206, json=[])
+    manifest_server.get(URL, status=403)
+    manifest_server.get(URL, body=requests.ConnectionError())
+    manifest_server.get(URL, body=b"[")
+    manifest_server.get(URL, body=b"[]", headers={"Content-Length": "12"})
     assert manifest.load_manifest("000001") is None
     saved = manifest.load_manifest("000001")
     assert saved
     for _ in range(6):
         fallback = manifest.load_manifest("000001")
         assert fallback and fallback.cached and fallback.records == saved.records
-    assert len(server.calls) == 8
-    assert all(call.request.url == URL for call in server.calls)
+    assert len(manifest_server.calls) == 8
+    assert all(call.request.url == URL for call in manifest_server.calls)
 
 
 @pytest.mark.ai_generated
-def test_cache_integrity(server: responses.RequestsMock) -> None:
-    server.get(URL, json=[ASSET], headers=TAG)
+def test_cache_integrity(manifest_server: responses.RequestsMock) -> None:
+    manifest_server.get(URL, json=[ASSET], headers=TAG)
     assert manifest.load_manifest("000001")
     (cache,) = manifest.cache_dir().iterdir()
     other = cache.with_name(cache.name.replace("000001", "000002"))
@@ -157,15 +148,15 @@ def test_cache_integrity(server: responses.RequestsMock) -> None:
     assert manifest.load_manifest("000002", offline=True) is None
     cache.write_bytes(cache.read_bytes().replace(b"A_B", b"A-B"))
     assert manifest.load_manifest("000001", offline=True) is None
-    server.get(URL, status=304)
+    manifest_server.get(URL, status=304)
     assert manifest.load_manifest("000001") is None
-    assert "If-None-Match" not in server.calls[-1].request.headers
+    assert "If-None-Match" not in manifest_server.calls[-1].request.headers
 
 
 @pytest.mark.ai_generated
-def test_cache_unwritable(server: responses.RequestsMock) -> None:
+def test_cache_unwritable(manifest_server: responses.RequestsMock) -> None:
     manifest.cache_dir().write_text("file obstructing the cache")
-    server.get(URL, json=[ASSET])
+    manifest_server.get(URL, json=[ASSET])
     result = manifest.load_manifest("000001")
     assert result and result.records == {PATH: ASSET}
     assert manifest.load_manifest("000001", offline=True) is None
@@ -173,15 +164,15 @@ def test_cache_unwritable(server: responses.RequestsMock) -> None:
 
 @pytest.mark.ai_generated
 def test_cache_policy(
-    monkeypatch: pytest.MonkeyPatch, server: responses.RequestsMock
+    monkeypatch: pytest.MonkeyPatch, manifest_server: responses.RequestsMock
 ) -> None:
-    server.get(URL, json=[ASSET], headers=TAG)
-    server.get(URL, json=[])
+    manifest_server.get(URL, json=[ASSET], headers=TAG)
+    manifest_server.get(URL, json=[])
     assert manifest.load_manifest("000001")
     monkeypatch.setenv("DANDI_CACHE", "ignore")
     assert manifest.load_manifest("000001", offline=True) is None
     assert manifest.load_manifest("000001")
-    assert "If-None-Match" not in server.calls[-1].request.headers
+    assert "If-None-Match" not in manifest_server.calls[-1].request.headers
     monkeypatch.setenv("DANDI_CACHE", "")
     saved = manifest.load_manifest("000001", offline=True)
     assert saved and saved.records == {PATH: ASSET}
@@ -192,10 +183,10 @@ def test_cache_policy(
 
 @pytest.mark.ai_generated
 def test_response_limits(
-    monkeypatch: pytest.MonkeyPatch, server: responses.RequestsMock
+    monkeypatch: pytest.MonkeyPatch, manifest_server: responses.RequestsMock
 ) -> None:
-    server.get(URL, json=[ASSET])
-    server.get(URL, json=[ASSET])
+    manifest_server.get(URL, json=[ASSET])
+    manifest_server.get(URL, json=[ASSET])
     monkeypatch.setattr(manifest, "_MAX_ITEM_CHARS", 20)
     monkeypatch.setattr(manifest, "_CHUNK", 15)
     assert manifest.load_manifest("000001") is None
@@ -227,10 +218,10 @@ def test_compact_evidence() -> None:
 
 @pytest.mark.ai_generated
 def test_atomic_replacement(
-    monkeypatch: pytest.MonkeyPatch, server: responses.RequestsMock
+    monkeypatch: pytest.MonkeyPatch, manifest_server: responses.RequestsMock
 ) -> None:
-    server.get(URL, json=[ASSET], headers=TAG)
-    server.get(URL, json=[], headers={"ETag": '"newer"'})
+    manifest_server.get(URL, json=[ASSET], headers=TAG)
+    manifest_server.get(URL, json=[], headers={"ETag": '"newer"'})
     saved = manifest.load_manifest("000001")
     assert saved
     monkeypatch.setattr(Path, "replace", Mock(side_effect=OSError("disk full")))

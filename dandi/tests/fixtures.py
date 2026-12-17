@@ -26,6 +26,7 @@ import pynwb.image
 from pynwb.ophys import ImageSeries
 import pytest
 import requests
+import responses
 
 from .skip import skipif
 from .. import get_logger
@@ -68,6 +69,19 @@ BIDS_ERROR_TESTDATA_SELECTION = ["invalid_asl003", "invalid_pet001"]
 @pytest.fixture(autouse=True)
 def capture_all_logs(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG, logger="dandi")
+
+
+@pytest.fixture
+def manifest_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[responses.RequestsMock]:
+    """Intercept public draft requests and isolate both inventory caches."""
+    from ..support import manifest
+
+    monkeypatch.setattr(manifest, "cache_dir", lambda: tmp_path / "cache")
+    monkeypatch.setenv("DANDI_CACHE", "")
+    with responses.RequestsMock() as http:
+        yield http
 
 
 @pytest.fixture
