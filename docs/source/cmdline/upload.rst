@@ -26,11 +26,11 @@ have uploaded.
 Checking the current draft
 --------------------------
 
-Someone else can add a recording to the draft after you organize your files
-offline. Before writing any assets or Dandiset metadata, the uploader
-checks the current draft for the subjects you selected. It uses the
-authenticated connection to the target archive. This check is automatic
-during upload. The :ref:`dandi_organize` command can still work offline.
+The draft can change between organizing and uploading. Before writing
+any assets or Dandiset metadata, the uploader checks the selected
+subjects against the current draft. It uses the authenticated connection
+to the target archive, even if :ref:`dandi_organize` just checked the
+public draft.
 
 For example, to add two new sessions while earlier git-annex content
 remains dropped, select the two new files explicitly::
@@ -43,11 +43,15 @@ The uploader checks ordinary NWB files directly inside top-level
 their own upload behavior.
 
 The uploader requests a listing with metadata for each distinct subject
-label, including possible older spellings. It uses this listing to check
-whether the proposed paths exist. A single page can cover many additions
-for one subject. Larger listings require additional requests. The check
-can transfer more metadata than an individual path query. The draft
-can still change after a listing is read.
+label, including possible older spellings. It reuses that listing to
+decide which proposed paths already exist. One page can cover many
+additions for one subject. Larger listings require a request per page
+and can transfer more metadata than an individual path query.
+
+The uploader checks page links and counts for signs of an incomplete
+listing. Coordinate concurrent uploads to the same subject. An edit made
+while the uploader reads later pages or after the last check can go
+undetected.
 
 For new recordings and files that would replace a draft asset, the
 uploader compares the subject IDs with each other and with earlier
@@ -55,12 +59,16 @@ recordings. It also checks ambiguous session, tissue sample, slice and
 cell labels. At an exact replacement path, different known session or
 sample IDs cause a conflict even if the filename omits that label.
 If two sessions need distinct names, use ``dandi organize --required-field
-session_id`` before retrying. The uploader warns if it finds a matching
-subject ID under a different folder spelling.
+session_id`` before retrying.
+
+If the same subject ID appears under another matching folder spelling,
+the uploader warns and proceeds unless another check fails. For example,
+recordings for ``A_B`` can end up split between ``sub-A-B`` and ``sub-A+B``.
+The uploader leaves the earlier folder in place.
 
 A conflicting ID, an unverifiable ID or an incomplete draft listing
-stops the upload by default. Review the indicated paths and IDs or
-restore access to the draft before trying again. Neither
+stops the whole upload by default. Review the indicated paths and IDs
+or restore access to the draft before trying again. Neither
 ``--validation skip`` nor ``--validation ignore`` disables these checks.
 
 Options

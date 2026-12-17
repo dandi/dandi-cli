@@ -94,46 +94,73 @@ For example, a session ID of ``day_1`` triggers this check even if the
 subject is ``Mouse7``. The check covers NWB files directly inside matching
 subject folders, including older spellings.
 
-- **Starting a new project.** An absent or empty destination accepts the
-  first batch. After that, a directory of files alone cannot establish
-  which paths should be present. Organize a batch together when possible.
-- **Working in a Git checkout.** The organizer checks the last commit
-  and index against the working directory. It also includes visible
-  recordings added since the commit. This works offline even when the
-  Dandiset has an identifier. The checkout needs a readable commit and
-  index, the relevant recording paths and any tracked Dandiset metadata.
-  Initializing Git alone is insufficient.
-- **Working in a copy without Git.** For a public Dandiset, check the
-  identifier in :file:`dandiset.yaml` and use :option:`--archive-lookup`
-  to include the current draft. A local asset list, a timestamp or a
-  matching file count cannot establish completeness. For a new local
-  project, verify the paths and commit them to Git before adding more
-  recordings.
+An absent or empty destination accepts the first batch. After that,
+a directory of files alone cannot establish which paths should be
+present. For a new local project, organize the first batch together,
+verify the paths and commit them to Git before adding more recordings.
 
-For example, preview two sessions offline in a complete checkout::
-
-    dandi organize -f dry session1.nwb session2.nwb
-
-To include the public draft in the same check, run::
-
-    dandi organize -f dry --archive-lookup session1.nwb session2.nwb
-
-If Git reports a missing recording, restore the path or commit its removal
-if intentional. Repair an unreadable index before retrying. A public draft
-cannot establish which unpublished files were in a local checkout.
-A recording missing from both sources can still go undetected, as can
-changes made after the draft search.
-
-A complete local snapshot can be older than the draft. Before writing,
-:ref:`dandi_upload` checks the selected additions against the current
-draft on the target archive, even if you used :option:`--archive-lookup`
-while organizing.
+In a Git checkout, the organizer compares the last commit and index with
+the working directory. It includes visible additions since the commit.
+A complete checkout works offline. It needs a readable commit and index,
+the relevant recording paths and any tracked Dandiset metadata.
 
 If all incoming labels contain only letters and digits, the organizer
-still checks the IDs in a matching subject folder and stops on a known
-Git problem. It does not ordinarily require proof that every path is
-present. Use ``--identity-check plain inventory error`` to require that
-proof for plain labels too.
+still checks IDs in matching subject folders and stops on known missing
+local paths. Use ``--identity-check plain inventory error`` to require
+evidence of completeness for these labels too.
+
+Using a public draft
+--------------------
+
+For a registered Dandiset on the public DANDI Archive, the organizer
+tries to fetch or refresh the whole draft manifest (:file:`assets.jsonld`)
+from Amazon S3 by default. Even a minimal :file:`dandiset.yaml` containing
+``identifier: DANDI:001203`` enables this request. The organizer skips it
+if the metadata indicates restricted access, a published version or a
+different archive. The anonymous request discloses the Dandiset ID.
+It sends no credentials, incoming subject labels or local paths.
+
+The manifest can reveal a subject folder missing from a partial download.
+The organizer warns about missing recordings, reserves their paths and
+checks their archived IDs. If the refresh fails, it can use a saved
+manifest, a saved search for that subject or a complete Git checkout.
+The organizer uses the manifest's ETag to avoid downloading an unchanged
+copy. The archive generates manifests asynchronously, so even a freshly
+downloaded manifest can lag behind the draft.
+
+For each local copy of a registered draft, the organizer also remembers
+recording paths outside Git, including unpublished additions. If a known
+local path disappears, restore it or reconcile your local changes before
+retrying. For a tracked file, commit its removal if intentional. The
+archive cannot account for unpublished files that disappeared before the
+organizer saw them.
+
+Checking the current draft
+--------------------------
+
+By default, the organizer never sends a subject pattern to the archive.
+To permit a public draft search when paths or IDs are uncertain, run::
+
+    dandi organize -f dry --allow-archive-lookup session1.nwb session2.nwb
+
+The organizer skips the search if it already has the paths and IDs it needs.
+To require a live search for every incoming subject, even when the
+manifest and local files agree, run::
+
+    dandi organize -f dry --force-latest session1.nwb session2.nwb
+
+Both options allow the archive to see the subject patterns. A failed
+search stops placement by default. A dry run previews placement and
+can still make requests and update caches.
+
+The organizer saves complete searches for later additions to the same
+local copy. If a changed manifest disagrees with a saved search about a
+subject's paths, digests or IDs, the organizer stops by default. Either
+option above lets it resolve that disagreement with a new search.
+
+Before writing, :ref:`dandi_upload` checks the selected additions against
+the current draft on the target archive, even if you used
+:option:`--force-latest` while organizing.
 
 When the organizer stops
 ------------------------
@@ -150,7 +177,7 @@ conflict in one file and an unreadable ID in another.
   or check that the original metadata is available for its git-annex link.
 - **Insufficient inventory evidence** (``inventory``). The organizer cannot
   establish which paths should be present. Check the destination and Git
-  checkout. For a public draft, retry with :option:`--archive-lookup`.
+  checkout. For a public draft, retry with :option:`--allow-archive-lookup`.
 
 To see where files would go if you allowed an uncertain local inventory
 but still required matching IDs for known recordings, use a dry run::
@@ -168,8 +195,11 @@ A recording can still be checked after you drop its contents if DANDI
 read its metadata while it was a locked git-annex link. You can use
 this local cache even if you have never uploaded the file.
 
-DANDI keeps its usual filesystem cache for readable files. For a locked
-SHA256, SHA256E, SHA512 or SHA512E link in the checkout's
+DANDI caches NWB metadata for readable files. After verifying placement,
+the organizer can also cache that metadata at the new path so the next
+addition can reuse it without reopening the file.
+
+For a locked SHA256, SHA256E, SHA512 or SHA512E link in the checkout's
 :file:`.git/annex/objects` store, DANDI also saves the original subject,
 session, tissue sample, slice and cell IDs under the link path and key.
 Before saving the IDs, it verifies the size and digest. This can require
@@ -185,14 +215,19 @@ Run this on the machine and in the environment you will use for later
 additions. An entry from before annexing cannot identify a missing object.
 Changing the key or path requires a matching cache entry.
 An unlocked file, an unsupported key or a BIDS dataset uses the usual
-filesystem cache only. Setting ``DANDI_CACHE`` to ``ignore`` disables
-both lookups. The extra cache requires fscacher 0.5.0 or later.
+filesystem cache only. The extra cache requires fscacher 0.5.0 or later.
 
-Cached IDs can verify earlier recordings. They cannot replace source files
-for copying, verify an unreadable JSON export input or reveal missing paths.
-No archive request is needed to use local IDs. Enabling
-:option:`--archive-lookup` separately checks the public draft for missing
-paths, even on a cache hit.
+DANDI keeps archived IDs separate from IDs read from NWB files. For a
+dropped SHA256 or SHA256E link, a matching path and SHA-256 digest let
+the organizer use the archived IDs. Someone can edit the archive metadata
+independently, so the digest cannot prove those IDs match the NWB fields.
+A conflict in either source counts. A replacement at the same path must
+supply its own IDs.
+
+Cached IDs cannot replace source files for copying or verify an unreadable
+input from a JSON export. Setting ``DANDI_CACHE`` to ``ignore`` bypasses
+cached IDs and saved archive evidence. The organizer can still make
+requests and keeps track of local paths to protect unpublished additions.
 
 You can visit https://dandiarchive.org for a growing collection of
 (re)organized dandisets.
@@ -213,19 +248,26 @@ Options
     - ``auto`` [default] — The first of ``symlink``, ``hardlink``, and ``copy``
       that is supported by the local filesystem
 
-    - ``dry`` — No action is performed, suggested renames are printed
+    - ``dry`` — Print proposed paths without placing files. The command can
+      still contact the archive and update caches.
 
     - ``simulate`` — A hierarchy of empty files at :option:`--dandiset-path` is
       created.  Note that the previous layout should be removed prior to this
       operation.
 
-.. option:: --archive-lookup
+.. option:: --allow-archive-lookup
 
-    Send one search per distinct incoming subject label to the public
-    DANDI draft API, with additional requests for later pages.
-    The destination needs a draft identifier in :file:`dandiset.yaml`.
-    A matching SHA-256 key can identify dropped git-annex content.
-    A recording absent from both the checkout and the draft may go undetected.
+    Permit subject searches on the public DANDI draft API when the
+    organizer lacks paths or IDs or when saved archive records disagree.
+    Each search sends a subject pattern and can require multiple pages.
+
+.. option:: --force-latest, --archive-lookup
+
+    Require a live public draft search for each distinct incoming subject
+    instead of refreshing the manifest. The destination must identify a
+    public draft in :file:`dandiset.yaml`. This option takes precedence
+    over :option:`--allow-archive-lookup`. The older spelling
+    ``--archive-lookup`` has the same effect as ``--force-latest``.
 
 .. option:: --identity-check <context> <finding> <action>
 
@@ -235,11 +277,12 @@ Options
     finding uses ``ambiguous`` if any incoming ID for that subject produces
     an ambiguous label. An ID finding uses the label being checked.
 
-    The ``archive`` context covers a failed draft listing and IDs from
-    draft-only recordings or digest-matched links. For example,
-    ``--identity-check archive inventory warn`` allows an incomplete draft
-    listing. A conflicting ID on an earlier page still stops the addition.
-    This option never enables archive requests.
+    The ``archive`` context covers disagreements between saved searches
+    and changed manifests, incomplete subject searches and IDs from
+    archive records. For example, ``--identity-check archive inventory warn``
+    allows an incomplete draft listing. A conflicting ID on an earlier page
+    still stops the addition. This option never grants permission to send
+    subject patterns.
 
     Repeat for other combinations. The last setting for each combination
     wins. When both a cached ID and a digest-matched draft ID are available,
