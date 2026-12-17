@@ -302,9 +302,11 @@ Options
 
 .. option:: -d, --dandiset-path <dir>
 
-    The root directory of the Dandiset to organize files under.  If not
-    specified, the Dandiset under the current directory is assumed.  For
-    'simulate' mode, the target Dandiset/directory must not exist.
+    The root directory of the Dandiset to organize files under.
+    By default, the organizer looks in the current directory and then its
+    parents, stopping at the first ``dandiset.yaml`` or local inventory marker.
+    With :option:`--init-inventory`, it starts in the current directory.
+    For 'simulate' mode, the target directory must not exist.
 
 .. option:: -f, --files-mode [dry|simulate|copy|move|hardlink|symlink|auto]
 

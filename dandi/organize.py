@@ -30,7 +30,7 @@ import uuid
 import ruamel.yaml
 
 from . import get_logger
-from .consts import NWB_ID_FIELDS, dandi_layout_fields
+from .consts import NWB_ID_FIELDS, dandi_layout_fields, dandiset_metadata_file
 from .dandiset import Dandiset
 from .exceptions import OrganizeImpossibleError
 from .support.git_inventory import GitInventory, git_inventory
@@ -51,7 +51,6 @@ from .utils import (
     delayed,
     ensure_datetime,
     find_files,
-    find_parent_directory_containing,
     flattened,
     is_url,
     load_jsonl,
@@ -1589,14 +1588,17 @@ def organize(
             "--files-mode needs to be one of 'copy/move' for the rewrite option to work"
         )
 
-    if dandiset_path is None and init_inventory:
-        dandiset_path = os.curdir
     if dandiset_path is None:
-        dandiset = Dandiset.find(os.curdir)
-        if dandiset:
-            dandiset_path = dandiset.path
-        elif project := find_parent_directory_containing(INVENTORY_MARKER):
-            dandiset_path = str(project)
+        # A local project can be nested inside a registered Dandiset.
+        # Choose the closest root before consulting any archive.
+        cwd = Path.cwd()
+        for candidate in (cwd, *cwd.parents):
+            if init_inventory or op.lexists(candidate / INVENTORY_MARKER):
+                dandiset_path = str(candidate)
+                break
+            if op.lexists(candidate / dandiset_metadata_file):
+                dandiset_path = Dandiset(candidate).path
+                break
         else:
             raise ValueError(
                 "No --dandiset-path was provided, and no dandiset was found "

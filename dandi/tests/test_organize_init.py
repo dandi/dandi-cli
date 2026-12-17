@@ -208,12 +208,16 @@ def test_incomplete_archive_metadata_is_not_a_new_project(
     assert not (tmp_path / ".dandi").exists()
 
 
+@pytest.mark.parametrize("registered_parent", [False, True])
 def test_init_from_empty_current_directory(
     tmp_path: Path,
     simple1_nwb_metadata: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
     manifest_server: responses.RequestsMock,
+    registered_parent: bool,
 ) -> None:
+    if registered_parent:
+        (tmp_path / "dandiset.yaml").write_text(IDENTIFIED)
     root = tmp_path / "new"
     root.mkdir()
     monkeypatch.chdir(root)
@@ -226,6 +230,7 @@ def test_init_from_empty_current_directory(
         ["--required-field=session_id", "-f", "copy", str(tmp_path / "incoming.nwb")],
     )
     assert "occupied" in message(result)
+    assert not (tmp_path / PRIOR).exists()
     assert not manifest_server.calls
 
 
