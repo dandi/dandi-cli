@@ -7,6 +7,8 @@ failures, and version incompatibilities.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import requests
 from semantic_version import Version
 
@@ -83,6 +85,33 @@ class SchemaVersionError(Exception):
 
 class UnknownAssetError(ValueError):
     pass
+
+
+class NWBZarrReadError(RuntimeError):
+    """An NWB file stored as Zarr cannot be read here, as hdmf-zarr >= 0.14 is
+    not installed"""
+
+    pass
+
+
+class NWBDirectoryError(UnknownAssetError):
+    """A directory is named like an NWB file (:file:`*.nwb`)
+
+    NWB files stored as Zarr must be named :file:`*.nwb.zarr` instead.
+    `dandi_file()` and `find_dandi_files()` raise it, and so do ``dandi
+    validate``, ``dandi organize`` and ``dandi upload`` for those among the
+    paths they are given.
+    """
+
+    def __init__(self, path: str | Path) -> None:
+        super().__init__(path)
+        self.path = path
+
+    def __str__(self) -> str:
+        return (
+            f"{self.path}: directory named like an NWB file (*.nwb); an NWB file"
+            " stored as Zarr must be named *.nwb.zarr"
+        )
 
 
 class HTTP404Error(requests.HTTPError):

@@ -4,7 +4,7 @@ from importlib.metadata import version
 import json
 from operator import attrgetter
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
 import sys
@@ -17,15 +17,17 @@ import h5py
 import numpy as np
 from packaging.version import Version
 import pytest
+from pytest_mock import MockerFixture
 import zarr
 
-from .fixtures import SampleDandiset
+from .fixtures import IEEG_V2_NWB_ZARR_PATH, SampleDandiset
 from .test_helpers import TWO_ARRAY_ZARR_LAYOUT, zarr_format_of
-from .. import get_logger
+from .. import get_logger, pynwb_utils
 from ..bids_validator_deno import _bids_version, bids_validate
 from ..consts import ZARR_MIME_TYPE, dandiset_metadata_file
 from ..dandiapi import AssetType, RemoteZarrAsset
-from ..exceptions import UnknownAssetError
+from ..dandiset import Dandiset
+from ..exceptions import NWBDirectoryError, UnknownAssetError
 from ..files import (
     BIDSDatasetDescriptionAsset,
     DandisetMetadataFile,
@@ -38,13 +40,13 @@ from ..files import (
     VideoAsset,
     ZarrAsset,
     ZarrBIDSAsset,
-    dandi_file,
-    find_bids_dataset_description,
-    find_dandi_files,
 )
+from ..files import bids as files_bids
+from ..files import dandi_file, find_bids_dataset_description, find_dandi_files
+from ..files import zarr as files_zarr
 from ..files.bases import _SCHEMA_BAREASSET_HAS_DATASTANDARD
 from ..files.bids import bids_dataset_description_problem
-from ..misctypes import DUMMY_DANDI_ETAG
+from ..misctypes import DUMMY_DANDI_ETAG, DUMMY_DANDI_ZARR_CHECKSUM
 from ..pynwb_utils import get_nwb_version
 from ..validate._types import (
     Origin,
@@ -922,7 +924,12 @@ def test_validate_nwb_zarr_python_version(
     monkeypatch.setattr("dandi.files.zarr.NWB_ZARR_MIN_PYTHON", min_python)
     zarr_path = tmp_path / name
     zarr.save(zarr_path, np.arange(10))
-    results = dandi_file(zarr_path).get_validation_errors()
+    # Not an NWB file, as its NWB validation (if any) would report
+    results = [
+        r
+        for r in dandi_file(zarr_path).get_validation_errors()
+        if r.id == "dandi_zarr.nwb_zarr_python_version"
+    ]
     assert [r.id for r in results] == expected_ids
     assert all(r.severity is Severity.WARNING for r in results)
 
@@ -1106,7 +1113,7 @@ def test_bids_dataset_description_bids_version(
     assert bids_dataset_description_problem(dd_path) == problem
     bidsdd = find_bids_dataset_description(ds_path / "sub-01", tmp_path)
 
-    def file_types(**kwargs: bool) -> dict[str, type]:
+    def file_types(**kwargs: Any) -> dict[str, type]:
         return {
             df.filepath.relative_to(ds_path).as_posix(): type(df)
             for df in find_dandi_files(tmp_path, dandiset_path=tmp_path, **kwargs)
@@ -1400,3 +1407,135 @@ class TestDataStandard:
         assert isinstance(zf, ZarrAsset)
         standards = _data_standards(zf.get_metadata())
         assert (self.OME_NGFF in standards) is expected
+
+
+ERROR_SEVERITIES = (Severity.ERROR, Severity.CRITICAL)
+
+
+@pytest.mark.ai_generated
+def test_nwb_zarr_asset(simple2_nwb_zarr: Path, tmp_path: Path) -> None:
+    """An NWB file stored as Zarr is a Zarr asset with the metadata of the NWB
+    file, validated as such"""
+    (tmp_path / dandiset_metadata_file).write_text("{}\n")
+    shutil.copytree(
+        simple2_nwb_zarr, tmp_path / "sub-mouse001" / "sub-mouse001.nwb.zarr"
+    )
+    (df,) = find_dandi_files(tmp_path, dandiset_path=tmp_path)
+    assert isinstance(df, ZarrAsset)
+    assert df.is_nwb
+    metadata = df.get_metadata()
+    assert metadata.encodingFormat == ZARR_MIME_TYPE
+    assert [p.identifier for p in metadata.wasAttributedTo or []] == ["mouse001"]
+    if _SCHEMA_BAREASSET_HAS_DATASTANDARD:
+        nwb = _data_standards(metadata)[TestDataStandard.NWB]
+        assert nwb.version == get_nwb_version(simple2_nwb_zarr)
+    errors = df.get_validation_errors()
+    assert [e.id for e in errors if e.severity in ERROR_SEVERITIES] == []
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("reason", ["no-hdmf-zarr", "pickled"])
+def test_nwb_zarr_unreadable(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    reason: str,
+) -> None:
+    """An NWB file stored as Zarr which cannot be read is validated as any
+    Zarr, with an error saying why, and has the metadata of any Zarr"""
+    if reason == "no-hdmf-zarr":
+        source = request.getfixturevalue("simple2_nwb_zarr")
+        monkeypatch.setitem(sys.modules, "hdmf_zarr", None)
+        expected = "hdmf-zarr"
+    else:
+        pytest.importorskip("hdmf_zarr", minversion="0.14")
+        source = request.getfixturevalue("bids_ieeg_v2") / IEEG_V2_NWB_ZARR_PATH
+        expected = "convert_to_v3"
+    shutil.copytree(source, tmp_path / "sample.nwb.zarr")
+    df = dandi_file(tmp_path / "sample.nwb.zarr", tmp_path)
+    assert isinstance(df, ZarrAsset)
+    errors = df.get_validation_errors()
+    assert [e.id for e in errors] == ["dandi_zarr.nwb_unreadable"]
+    assert expected in (errors[0].message or "")
+    assert not df.get_metadata().wasAttributedTo
+
+
+@pytest.mark.ai_generated
+def test_validate_bids_ieeg_nwb_zarr(
+    bids_ieeg_v2: Path,
+    simple2_nwb_zarr: Path,
+    mocker: MockerFixture,
+    tmp_path: Path,
+) -> None:
+    """An NWB file stored as Zarr in a BIDS dataset is validated with BIDS
+    (which ignores the files in it), as an NWB file, and as Zarr, and its
+    metadata merges those of BIDS and NWB"""
+    # In a Dandiset, as in DANDI:000027
+    (tmp_path / dandiset_metadata_file).write_text("{}\n")
+    shutil.copytree(bids_ieeg_v2, tmp_path / "ieeg")
+    # With an NWB file which can be read, unlike the pickled one there
+    nwb_zarr = tmp_path / "ieeg" / IEEG_V2_NWB_ZARR_PATH
+    shutil.rmtree(nwb_zarr)
+    shutil.copytree(simple2_nwb_zarr, nwb_zarr)
+    spies = [
+        mocker.spy(files_bids, "bids_validate"),
+        mocker.spy(pynwb_utils, "validate"),
+        mocker.spy(pynwb_utils, "inspect_nwbfile"),
+        mocker.spy(files_zarr, "_validate_zarr3"),
+    ]
+    dfs = list(find_dandi_files(tmp_path / "ieeg", dandiset_path=tmp_path))
+    (df,) = [df for df in dfs if df.filepath.match(IEEG_V2_NWB_ZARR_PATH)]
+    assert isinstance(df, ZarrBIDSAsset)
+    errors = [e for df in dfs for e in df.get_validation_errors()]
+    assert all(spy.called for spy in spies)
+    # Including BIDS.NOT_INCLUDED for each file in the NWB file stored as Zarr
+    assert [e.id for e in errors if e.severity in ERROR_SEVERITIES] == []
+    metadata = df.get_metadata(digest=DUMMY_DANDI_ZARR_CHECKSUM)
+    assert [p.identifier for p in metadata.wasAttributedTo or []] == ["mouse001"]
+    if _SCHEMA_BAREASSET_HAS_DATASTANDARD:
+        standards = _data_standards(metadata)
+        assert TestDataStandard.BIDS in standards
+        assert TestDataStandard.NWB in standards
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("path", ["foo.nwb/bar.txt", "foo.nwb/"])
+def test_nwb_directory(tmp_path: Path, path: str) -> None:
+    """A directory named like an NWB file is an error"""
+    (tmp_path / dandiset_metadata_file).write_text("{}\n")
+    mkpaths(tmp_path, path, "baz.txt")
+    match = r"foo\.nwb: directory named like an NWB file .*\*\.nwb\.zarr"
+    with pytest.raises(NWBDirectoryError, match=match):
+        dandi_file(tmp_path / "foo.nwb", tmp_path)
+    with pytest.raises(NWBDirectoryError, match=match):
+        list(find_dandi_files(tmp_path, dandiset_path=tmp_path, allow_all=True))
+    dfs = find_dandi_files(tmp_path, dandiset_path=tmp_path, on_nwb_directory="skip")
+    assert [df.filepath for df in dfs] == []
+    assets = Dandiset(tmp_path).assets(on_nwb_directory="skip")
+    assert list(assets) == []
+    assert assets.nwb_directories == [PurePosixPath("foo.nwb")]
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("zarr_format", [2, 3])
+def test_validate_bids_nwb_zarr(
+    bids_ieeg_v2: Path, tmp_path: Path, zarr_format: int
+) -> None:
+    """The BIDS validator ignores the files in an NWB file stored as Zarr in a
+    BIDS dataset, which BIDS does not know yet"""
+    # In a Dandiset, as in DANDI:000027
+    (tmp_path / dandiset_metadata_file).write_text("{}\n")
+    shutil.copytree(bids_ieeg_v2, tmp_path / "ieeg")
+    if zarr_format == 3:
+        nwb_zarr = tmp_path / "ieeg" / IEEG_V2_NWB_ZARR_PATH
+        shutil.rmtree(nwb_zarr)
+        group = zarr.open_group(nwb_zarr, mode="w", zarr_format=3)
+        group.create_array("acquisition/data", shape=(4,), dtype="int8")
+    errors = [
+        e.id
+        for df in find_dandi_files(tmp_path / "ieeg", dandiset_path=tmp_path)
+        for e in df.get_validation_errors()
+        if e.id.startswith("BIDS.")
+        and e.severity in (Severity.ERROR, Severity.CRITICAL)
+    ]
+    assert errors == []

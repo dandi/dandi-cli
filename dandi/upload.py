@@ -38,7 +38,12 @@ from .consts import (
 )
 from .dandiapi import DandiAPIClient, RemoteAsset
 from .dandiset import AssetView, Dandiset
-from .exceptions import NotFoundError, UploadError, UploadValidationError
+from .exceptions import (
+    NotFoundError,
+    NWBDirectoryError,
+    UploadError,
+    UploadValidationError,
+)
 from .files import (
     DandiFile,
     DandisetMetadataFile,
@@ -277,11 +282,13 @@ def upload(
         # DO NOT FACTOR OUT THIS VARIABLE!  It stores any
         # BIDSDatasetDescriptionAsset instances for the Dandiset, which need to
         # remain alive until we're done working with all BIDS assets.
-        assets = dandiset.assets(allow_all=True)
+        assets = dandiset.assets(allow_all=True, on_nwb_directory="skip")
+        roots = [PurePosixPath(Path(p).relative_to(dandiset.path)) for p in paths]
+        for d in assets.nwb_directories:
+            if any(r == d or r in d.parents for r in roots):
+                raise NWBDirectoryError(Path(dandiset.path, d))
         selected, omitted_paths = _partition_upload_assets(
-            assets,
-            [PurePosixPath(Path(p).relative_to(dandiset.path)) for p in paths],
-            allow_any_path,
+            assets, roots, allow_any_path
         )
 
         dandi_files: list[DandiFile] = []

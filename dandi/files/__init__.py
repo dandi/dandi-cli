@@ -12,10 +12,11 @@ files that can be uploaded as assets to DANDI Archive.
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 import errno
 import os.path
 from pathlib import Path
+from typing import Literal
 
 from dandi import get_logger
 from dandi.consts import (
@@ -23,7 +24,7 @@ from dandi.consts import (
     BIDS_IGNORE_FILE,
     dandiset_metadata_file,
 )
-from dandi.exceptions import UnknownAssetError
+from dandi.exceptions import NWBDirectoryError, UnknownAssetError
 
 from ._private import BIDSFileFactory, DandiFileFactory
 from .bases import (
@@ -79,6 +80,7 @@ def find_dandi_files(
     dandiset_path: str | Path | None = None,
     allow_all: bool = False,
     include_metadata: bool = False,
+    on_nwb_directory: Literal["raise", "skip"] | Callable[[Path], None] = "raise",
 ) -> Iterator[DandiFile]:
     """
     Yield all DANDI files at or under the paths in ``paths`` (which may be
@@ -102,6 +104,10 @@ def find_dandi_files(
         `dandi.files.bids`.  Otherwise it is regular DANDI layout, and a warning
         says why.
 
+    A directory named :file:`*.nwb.zarr` is an NWB file stored as Zarr (a
+    `ZarrAsset` whose metadata is extracted from the NWB file, which is
+    validated as well).  Symbolic links to directories are ignored.
+
     :param dandiset_path:
         The path to the root of the Dandiset in which the paths are located.
         All paths in ``paths`` must be equal to or subpaths of
@@ -115,6 +121,11 @@ def find_dandi_files(
         If true, the Dandiset's :file:`dandiset.yaml` file is returned as a
         `DandisetMetadataFile` instance.  If false, it is not returned at all
         (unless ``allow_all`` is true).
+    :param on_nwb_directory:
+        What to do with a directory named :file:`*.nwb`, as an NWB file stored
+        as Zarr must be named :file:`*.nwb.zarr`: ``"raise"`` an
+        `NWBDirectoryError`, or ``"skip"`` it and its contents, after passing
+        it to ``on_nwb_directory`` if that is a function.
     """
 
     # A pair of each file or directory being considered plus the most recent
@@ -150,9 +161,14 @@ def find_dandi_files(
                     bidsdd = bids
                     bids_roots.append(p)
                 path_queue.extend((q, bidsdd) for q in p.iterdir())
-            elif any(p.iterdir()):
+            elif p.suffix == ".nwb" or any(p.iterdir()):
                 try:
                     df = dandi_file(p, dandiset_path, bids_dataset_description=bidsdd)
+                except NWBDirectoryError:
+                    if on_nwb_directory == "raise":
+                        raise
+                    elif callable(on_nwb_directory):
+                        on_nwb_directory(p)
                 except UnknownAssetError:
                     # The directory does not have a recognized file extension
                     # (ie., it's not a Zarr or any other directory asset type

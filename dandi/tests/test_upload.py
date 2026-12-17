@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 import logging
 import os
 from pathlib import Path
-from shutil import copyfile, rmtree
+from shutil import copyfile, copytree, rmtree
 from time import monotonic, sleep
 from typing import Any
 from unittest.mock import Mock
@@ -41,7 +41,12 @@ from ..dandiapi import (
 )
 from ..dandiset import Dandiset
 from ..download import download
-from ..exceptions import BulkDeleteUnsupportedError, NotFoundError, UploadError
+from ..exceptions import (
+    BulkDeleteUnsupportedError,
+    NotFoundError,
+    NWBDirectoryError,
+    UploadError,
+)
 from ..files import LocalFileAsset
 from ..files import zarr as zarr_files
 from ..files.zarr import ZarrAsset
@@ -543,6 +548,39 @@ def test_upload_invalid_metadata(
         new_dandiset.upload()
     with pytest.raises(NotFoundError):
         new_dandiset.dandiset.get_asset_by_path("broken.nwb")
+
+
+@pytest.mark.ai_generated
+def test_upload_nwb_zarr(new_dandiset: SampleDandiset, simple2_nwb_zarr: Path) -> None:
+    """An NWB file stored as Zarr is uploaded as a Zarr asset with its NWB
+    metadata"""
+    path = new_dandiset.dspath / "sub-mouse001" / "sub-mouse001.nwb.zarr"
+    copytree(simple2_nwb_zarr, path)
+    new_dandiset.upload()
+    (asset,) = new_dandiset.dandiset.get_assets()
+    assert isinstance(asset, RemoteZarrAsset)
+    assert asset.asset_type is AssetType.ZARR
+    assert asset.path == "sub-mouse001/sub-mouse001.nwb.zarr"
+    metadata = asset.get_raw_metadata()
+    assert metadata["encodingFormat"] == ZARR_MIME_TYPE
+    assert metadata["wasAttributedTo"][0]["identifier"] == "mouse001"
+
+
+@pytest.mark.ai_generated
+def test_upload_nwb_directory(new_dandiset: SampleDandiset, simple2_nwb: Path) -> None:
+    """A directory named like an NWB file is an error only among the paths to
+    upload"""
+    (new_dandiset.dspath / "scratch" / "foo.nwb").mkdir(parents=True)
+    (new_dandiset.dspath / "scratch" / "foo.nwb" / "zarr.json").write_text("{}")
+    (new_dandiset.dspath / "sub-mouse001").mkdir()
+    nwb = new_dandiset.dspath / "sub-mouse001" / "sub-mouse001.nwb"
+    copyfile(simple2_nwb, nwb)
+    new_dandiset.upload(paths=[nwb.parent])
+    assert [a.path for a in new_dandiset.dandiset.get_assets()] == [
+        "sub-mouse001/sub-mouse001.nwb"
+    ]
+    with pytest.raises(NWBDirectoryError, match=r"scratch[/\\]foo\.nwb"):
+        new_dandiset.upload()
 
 
 def test_upload_zarr(new_dandiset: SampleDandiset) -> None:

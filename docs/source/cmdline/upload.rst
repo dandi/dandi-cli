@@ -19,7 +19,21 @@ requires the ``zarr`` extra (``pip install "dandi[zarr]"``).
 By default, all :file:`*.nwb`, :file:`*.zarr`, and :file:`*.ngff` assets in the
 Dandiset (ignoring directories starting with a period) will be considered for
 the upload.  You can point to specific files you would like to validate and
-have uploaded.
+have uploaded.  A directory named like an NWB file (:file:`*.nwb`) among the
+paths to upload is an error, as it is for ``dandi validate`` and
+``dandi organize``: NWB files stored as Zarr must be named :file:`*.nwb.zarr`.
+
+.. _nwb_zarr:
+
+NWB files stored as Zarr (:file:`*.nwb.zarr`) are uploaded as Zarr assets,
+with their NWB metadata, and validated as NWB files (with
+PyNWB and NWB Inspector) as well as Zarr.  Reading them, whether stored as
+Zarr v2 or v3, needs hdmf-zarr 0.14 or later, which the ``zarr`` extra
+installs on Python 3.12 or later; on Python 3.11, they are validated and
+uploaded only as Zarr.
+
+Symbolic links to directories, and thus to NWB files stored as Zarr, are not
+followed.
 
 Options
 -------
