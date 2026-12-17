@@ -252,6 +252,13 @@ independently, so the digest cannot prove those IDs match the NWB fields.
 A conflict in either source counts. A replacement at the same path must
 supply its own IDs.
 
+If an archive record lacks a required ID, the organizer can use the ID from
+a readable local file at that path when its SHA-256 digest matches.
+This check can read the whole file once if the digest is not cached.
+If the digest differs or cannot be verified, the local file cannot identify
+the archived recording.
+Use :option:`--allow-archive-lookup` to check for updated metadata.
+
 Cached IDs cannot replace source files for copying or verify an unreadable
 input from a JSON export. Setting ``DANDI_CACHE`` to ``ignore`` bypasses
 cached IDs and saved archive evidence. The organizer can still make

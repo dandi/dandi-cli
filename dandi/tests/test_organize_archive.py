@@ -325,7 +325,7 @@ def test_dropped_link_session_requires_participant(
 
 
 @pytest.mark.ai_generated
-def test_draft_metadata_only_needed_for_unavailable_files(
+def test_draft_path_alone_cannot_identify_a_readable_counterpart(
     tmp_path: Path,
     simple1_nwb_metadata: dict[str, Any],
     draft: Mock,
@@ -344,7 +344,9 @@ def test_draft_metadata_only_needed_for_unavailable_files(
         dict(path="sub-AnotherB/sub-AnotherB_ses-1.nwb", metadata="invalid"),
     )
     result = _add(root, simple1_nwb_metadata)
-    assert result.exit_code == 0, (result.output, result.exception)
+    message = result.output + str(result.exception)
+    assert result.exit_code == 1 and "[archive unverified]" in message
+    assert rel in message and "sub-AnotherB" not in message
     assert draft.call_count == 1
     assert "missing recordings" not in caplog.text
 

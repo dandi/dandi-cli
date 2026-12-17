@@ -710,11 +710,26 @@ def _include_draft_recordings(
                         "Check the original Dandiset before adding files."
                     )
                 _register_recording(labels, subject, path)
-            elif path.is_file() or not all(
-                matches_annex_key(root, path, record) for _, record in sources
-            ):
-                # Archive metadata cannot identify a replacement by path alone.
+            elif path.is_file():
+                # Keep digest evidence for a missing archive ID. Do not
+                # hash every readable recording during ordinary additions.
                 checks.independent.add(path)
+                for name, record in sources:
+                    digest = record.get("digest")
+                    if isinstance(digest, dict) and isinstance(
+                        sha := digest.get("dandi:sha2-256"), str
+                    ):
+                        checks.archive_digests[path, name] = sha
+            else:
+                matched = {
+                    (path, name)
+                    for name, record in sources
+                    if matches_annex_key(root, path, record)
+                }
+                if matched:
+                    checks.matched_archive.update(matched)
+                else:
+                    checks.independent.add(path)
             checks.sources[path] = source
             checks.draft[path] = archive_ids(md)
             if len(sources) > 1:
@@ -1301,8 +1316,10 @@ def _request_missing_ids(
     needed = (
         {
             subject_key(path.relative_to(root).as_posix())
-            for path in checks.missing
-            if not op.lexists(path) or (not path.is_file() and annex_sha256(root, path))
+            for path in checks.missing | checks.missing_archive
+            if path in checks.missing_archive
+            or not op.lexists(path)
+            or (not path.is_file() and annex_sha256(root, path))
         }
         - public.searched.keys()
         - public.requested
@@ -1349,7 +1366,6 @@ def _distinguish_existing_sessions(
         }
         if subjects != {incoming["subject_id"]}:
             continue
-        # Missing fields in a second source do not invalidate a verified ID.
         sessions = {
             value
             for md in evidence
@@ -1360,6 +1376,22 @@ def _distinguish_existing_sessions(
                 f"Conflicting session IDs at occupied path {target}. "
                 f"Local and public draft metadata give {sorted(sessions)!r}. "
                 "Restore the earlier recording and verify the draft metadata."
+            )
+        if (
+            target in archive
+            and local.get("session_id")
+            and any(
+                not ids.get("session_id") and not checks.matches_local(target, source)
+                for source, ids in [
+                    (checks.sources[target], archive[target]),
+                    *checks.overlaps.get(target, ()),
+                ]
+            )
+        ):
+            raise OrganizeImpossibleError(
+                f"Insufficient evidence to distinguish sessions at occupied path {target}. "
+                "The archived recording has no verified session ID. Check the draft "
+                "or use --required-field to include a distinguishing field."
             )
         if not sessions or not isinstance(session, str) or not session.strip():
             missing = target if not sessions else row["path"]
@@ -1440,9 +1472,13 @@ def _plan_recordings(
                     and "ses" not in _get_entities(row["dandi_filename"])
                     and (target in archive or target.is_symlink())
                     and not archive.get(target, {}).get("session_id")
-                    and not lookup(target).get("session_id")
                 ):
-                    checks.missing.add(target)
+                    if not lookup(target).get("session_id"):
+                        checks.missing.add(target)
+                    elif target in archive and not checks.matches_local(
+                        target, checks.sources[target]
+                    ):
+                        checks.missing_archive.add(target)
             if _request_missing_ids(root, public, checks):
                 continue
         metadata = planned
