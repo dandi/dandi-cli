@@ -35,7 +35,8 @@ from ..support.identity import (
 @click.option(
     "-f",
     "--files-mode",
-    help="If 'dry' - no action is performed, suggested renames are printed. "
+    help="If 'dry', print proposed paths without placing files. "
+    "The command can still make requests and update caches. "
     "If 'simulate' - hierarchy of empty files at --dandiset-path is created. "
     "Note that previous layout should be removed prior to this operation.  "
     "If 'auto' - whichever of symlink, hardlink, copy is allowed by system. "
