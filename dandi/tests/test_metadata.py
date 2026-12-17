@@ -18,6 +18,7 @@ from dandischema.models import (
     AgeReferenceType,
     BareAsset,
 )
+from dandischema.models import Dandiset as DandisetMeta
 from dandischema.models import (
     DigestType,
     Participant,
@@ -28,7 +29,6 @@ from dandischema.models import (
     SpeciesType,
     StrainType,
 )
-from dandischema.models import Dandiset as DandisetMeta
 from dateutil.tz import tzutc
 from hdmf.common import DynamicTable
 import numpy as np
