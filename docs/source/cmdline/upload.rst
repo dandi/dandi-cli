@@ -61,10 +61,15 @@ sample IDs cause a conflict even if the filename omits that label.
 If two sessions need distinct names, use ``dandi organize --required-field
 session_id`` before retrying.
 
-If the same subject ID appears under another matching folder spelling,
-the uploader warns and proceeds unless another check fails. For example,
-recordings for ``A_B`` can end up split between ``sub-A-B`` and ``sub-A+B``.
-The uploader leaves the earlier folder in place.
+If the same participant ID appears in more than one folder, the uploader
+warns once for that participant and gives two example paths.
+It compares the proposed additions and replacements with each other and
+with the folders in the draft listings.
+For example, even on the first upload, recordings for ``A_B`` can end up
+split between ``sub-A-B`` and ``sub-A+B``.
+The warning says whether the draft already has a split.
+Upload proceeds unless another check fails.
+The uploader leaves existing folder names unchanged.
 
 A conflicting ID, an unverifiable ID or an incomplete draft listing
 stops the whole upload by default. Review the indicated paths and IDs

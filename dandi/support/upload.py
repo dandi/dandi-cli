@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from pathlib import Path
 from typing import cast
 
@@ -75,10 +76,53 @@ def _ids(path: str, md: dict | None) -> dict:
         return ids
 
 
+@dataclass
+class _SubjectFolders:
+    """Keep one reproducible example per folder for an exact participant ID."""
+
+    proposed: dict[str, str] = dataclass_field(default_factory=dict)
+    draft: dict[str, str] = dataclass_field(default_factory=dict)
+
+    def add(self, path: str, *, archive: bool) -> None:
+        examples = self.draft if archive else self.proposed
+        folder = path.partition("/")[0]
+        examples[folder] = min(path, examples.get(folder, path))
+
+    def warn_if_split(self, subject_id: str) -> None:
+        if not self.proposed or len(self.draft.keys() | self.proposed.keys()) < 2:
+            return
+        if len(self.draft) > 1:
+            first, second = sorted(self.draft.values())[:2]
+            detail = (
+                f"Recordings for subject {subject_id!r} are already split across "
+                f"draft folders. Examples include {first} and {second}."
+            )
+        elif self.draft:
+            (first,) = self.draft.values()
+            second = min(
+                self.proposed[f] for f in self.proposed.keys() - self.draft.keys()
+            )
+            detail = (
+                f"Subject {subject_id!r} has a draft recording at {first}. "
+                f"Uploading {second} could split its recordings across folders."
+            )
+        else:
+            first, second = sorted(self.proposed.values())[:2]
+            detail = (
+                f"Subject {subject_id!r} appears in both {first} and {second}. "
+                "This upload could split its recordings across folders."
+            )
+        lgr.warning(
+            "%s Use one folder spelling to keep the recordings together.",
+            detail,
+        )
+
+
 def _compare(
     checks: IdentityChecks,
     incoming: dict[str, dict],
     earlier: dict[str, dict],
+    folders: dict[str, _SubjectFolders],
 ) -> None:
     """Compare each distinct label once per recording, including within the batch."""
     expected: dict[tuple[str, str], dict[str, str]] = defaultdict(dict)
@@ -105,7 +149,6 @@ def _compare(
                     "Check the existing recording. To keep both, rerun "
                     f"dandi organize with --required-field {field}.",
                 )
-    warned = False
     for paths, archive in ((incoming, False), (earlier, True)):
         for path, ids in paths.items():
             for key in _labels(path):
@@ -128,27 +171,14 @@ def _compare(
                         "Check the recording and its metadata before uploading.",
                     )
                     continue
+                if field == "subject_id":
+                    folders[value].add(path, archive=archive)
                 # Keep two distinct examples so a local warning cannot
                 # mask an archive conflict with the second incoming ID.
                 if not archive and len(examples) < 2:
                     examples.setdefault(value, path)
                 for other, origin in examples.items():
                     if other == value:
-                        if (
-                            archive
-                            and not warned
-                            and field == "subject_id"
-                            and path.partition("/")[0] != origin.partition("/")[0]
-                        ):
-                            lgr.warning(
-                                "Subject %r already has a different folder in the draft "
-                                "at %s. Uploading %s could split its recordings. "
-                                "Check the folder spelling before uploading.",
-                                value,
-                                path,
-                                origin,
-                            )
-                            warned = True
                         continue
                     checks.record(
                         context,
@@ -199,6 +229,7 @@ def check_upload_inventory(
             ),
         )
 
+    folders: dict[str, _SubjectFolders] = defaultdict(_SubjectFolders)
     for subject, files in sorted(groups.items()):
         prior: dict[str, RemoteAsset] = {}
         earlier: dict[str, dict] = {}
@@ -259,8 +290,10 @@ def check_upload_inventory(
                 incoming[path] = get_metadata(asset.filepath)
             except Exception:
                 incoming[path] = {}
-        _compare(checks, incoming, earlier)
+        _compare(checks, incoming, earlier, folders)
 
+    for subject_id, examples in sorted(folders.items()):
+        examples.warn_if_split(subject_id)
     try:
         checks.finish()
     except IdentityError as exc:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 from unittest.mock import Mock
 
@@ -14,11 +14,12 @@ import requests
 from ..cli.cmd_upload import upload as upload_command
 from ..consts import DandiInstance
 from ..dandiapi import DandiAPIClient, RemoteAsset, RemoteDandiset
+from ..dandiset import Dandiset
 from ..exceptions import UploadValidationError
 from ..files import NWBAsset
 from ..pynwb_utils import make_nwb_file
 from ..support.upload import check_upload_inventory
-from ..upload import UploadValidation, upload
+from ..upload import UploadValidation, _partition_upload_assets, upload
 
 API = "https://target.invalid/api"
 ASSETS = "/dandisets/000001/versions/draft/assets/"
@@ -186,6 +187,132 @@ def test_upload_group_and_check_state(
     incoming.filepath.write_bytes(b"changed")
     with pytest.raises(UploadValidationError, match="changed after"):
         plan[TARGET].verify(incoming.filepath)
+
+
+def split_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [m for m in caplog.messages if "Use one folder spelling" in m]
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("draft", ["empty", "current", "legacy", "both"])
+def test_split_across_selected_folders(
+    remote: RemoteDandiset,
+    incoming: NWBAsset,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    draft: str,
+) -> None:
+    legacy = "sub-M-1/sub-M-1_ses-3.nwb"
+    (tmp_path / legacy).parent.mkdir()
+    (tmp_path / legacy).write_bytes(incoming.filepath.read_bytes())
+    current = "sub-M+1/sub-M+1_ses-1.nwb"
+    rows = []
+    if draft in ("current", "both"):
+        rows.extend([row(current), row("sub-M+1/sub-M+1_ses-9.nwb")])
+    if draft in ("legacy", "both"):
+        rows.append(row(OTHER))
+    get = Mock(return_value=page(*rows))
+    monkeypatch.setattr(remote.client, "get", get)
+
+    # Exercise the same file discovery as upload and reverse the resulting
+    # selection independently of how the filesystem orders its directories.
+    assets = Dandiset(tmp_path).assets(allow_all=True)
+    selected, _ = _partition_upload_assets(assets, [PurePosixPath(".")], False)
+    messages = []
+    for selection in (selected, selected[::-1]):
+        caplog.clear()
+        plan = check_upload_inventory(remote, selection, (), lambda *_: True)
+        assert set(plan) == {TARGET, legacy}
+        (message,) = split_warnings(caplog)
+        assert "'M_1'" in message
+        assert (current if draft in ("current", "both") else TARGET) in message
+        assert (OTHER if draft in ("legacy", "both") else legacy) in message
+        if draft == "both":
+            assert "already split" in message
+        else:
+            assert "could split its recordings" in message
+        messages.append(message)
+        get.return_value = page(*reversed(rows))
+    assert messages[0] == messages[1]
+    assert get.call_count == 2
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("replace", [False, True])
+def test_existing_split_only_warns_for_proposed_replacements(
+    remote: RemoteDandiset,
+    incoming: NWBAsset,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    replace: bool,
+) -> None:
+    get = Mock(return_value=page(row(TARGET), row(OTHER)))
+    monkeypatch.setattr(remote.client, "get", get)
+    check_upload_inventory(remote, [incoming], (), lambda *_: replace)
+    assert len(split_warnings(caplog)) == int(replace)
+    get.assert_called_once()
+
+
+@pytest.mark.ai_generated
+def test_split_across_subject_listings(
+    remote: RemoteDandiset,
+    incoming: NWBAsset,
+    tmp_path: Path,
+    simple1_nwb_metadata: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    path = "sub-A+B/sub-A+B_ses-2.nwb"
+    file = tmp_path / path
+    file.parent.mkdir()
+    make_nwb_file(file, subject=Subject(subject_id="A_B"), **simple1_nwb_metadata)
+    selected = [incoming, NWBAsset(file, tmp_path, path)]
+    prior = "sub-A-B/sub-A-B_ses-1.nwb"
+    get = Mock(side_effect=[page(row(prior, "A_B")), page(row(OTHER))])
+    monkeypatch.setattr(remote.client, "get", get)
+    check_upload_inventory(remote, selected, (), lambda *_: True)
+    first, second = split_warnings(caplog)
+    assert "'A_B'" in first and prior in first and path in first
+    assert "'M_1'" in second and OTHER in second and TARGET in second
+    assert [call.kwargs["params"]["glob"] for call in get.call_args_list] == [
+        "sub-a*b/*.nwb",
+        "sub-m*1/*.nwb",
+    ]
+
+
+@pytest.mark.ai_generated
+def test_split_warnings_are_independent_of_id_conflicts(
+    remote: RemoteDandiset,
+    incoming: NWBAsset,
+    simple1_nwb_metadata: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sibling = incoming.filepath.with_name("sub-M+1_ses-3.nwb")
+    make_nwb_file(sibling, subject=Subject(subject_id="M-1"), **simple1_nwb_metadata)
+    selected = [
+        incoming,
+        NWBAsset(sibling, incoming.dandiset_path, "sub-M+1/" + sibling.name),
+    ]
+    get = Mock(
+        return_value=page(
+            row(OTHER),
+            row("sub-M-1/sub-M-1_ses-4.nwb", "M-1"),
+            # A split for an ID found only in the draft is outside this upload.
+            row("sub-M-1/sub-M-1_ses-5.nwb", "M.1"),
+            row("sub-M+1/sub-M+1_ses-6.nwb", "M.1"),
+        )
+    )
+    monkeypatch.setattr(remote.client, "get", get)
+    for selection in (selected, selected[::-1]):
+        caplog.clear()
+        with pytest.raises(UploadValidationError, match="archive conflict"):
+            check_upload_inventory(remote, selection, (), lambda *_: True)
+        first, second = split_warnings(caplog)
+        assert "'M-1'" in first and sibling.name in first
+        assert "'M_1'" in second and OTHER in second
+    assert get.call_count == 2
 
 
 @pytest.mark.ai_generated
