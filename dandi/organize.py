@@ -724,6 +724,16 @@ def _include_draft_recordings(
     return covered
 
 
+def _empty_after_removal(folder: Path) -> bool:
+    """Ignore desktop metadata left behind when deleting the last recording."""
+    return all(
+        entry.name in {".DS_Store", "Thumbs.db", "desktop.ini"}
+        and not entry.is_symlink()
+        and entry.is_file()
+        for entry in folder.iterdir()
+    )
+
+
 def _check_inventory(
     root: Path,
     metadata: list[dict],
@@ -764,7 +774,7 @@ def _check_inventory(
 
     if state is not None:
         if state.removals:
-            state.check_removals(root, snapshot.paths)
+            state.check_removals(root, snapshot.paths, set(contexts))
             # Removing the last recording can leave an empty directory.
             # Only ignore that directory for the acknowledged path. Git,
             # other remembered paths and archive records still apply below.
@@ -775,7 +785,7 @@ def _check_inventory(
                 if (
                     subject in subjects
                     and not subjects[subject]
-                    and not any((root / folder).iterdir())
+                    and _empty_after_removal(root / folder)
                 ):
                     del subjects[subject]
         if state.problem:

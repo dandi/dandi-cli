@@ -136,15 +136,20 @@ class IdentityChecks:
                 "production DANDI Archive, --allow-archive-lookup can check "
                 "dropped SHA-256 links."
             )
-        where = str(path) if path else "the empty folder"
+        reason = (
+            f"using {path}. Insufficient evidence. Restore the recording and "
+            "check its original ID. "
+            if path
+            else "because the folder contains no direct NWB recordings. "
+            "Check the remaining files and confirm which subject the folder "
+            "belongs to before reusing it. "
+        )
         self.record(
             context,
             "unverified",
             path,
             field,
-            f"Cannot verify {field} {expected!r} for {label} using {where}. "
-            "Insufficient evidence. Restore the recording and check its original ID. "
-            + detail,
+            f"Cannot verify {field} {expected!r} for {label} {reason}{detail}",
         )
 
     def record(

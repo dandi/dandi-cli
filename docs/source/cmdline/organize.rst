@@ -146,8 +146,9 @@ Even a live draft search cannot tell whether you meant to remove a file
 that you never uploaded.
 
 Restore the missing file if the removal was accidental.
-If you deliberately removed or renamed an untracked recording, retry with
-its old path relative to the Dandiset root.
+If you deliberately removed or renamed an untracked recording, give its
+old path relative to the Dandiset root when adding a recording for the
+same subject.
 For example, to add a second session after removing the first, run::
 
     dandi organize -f copy --acknowledge-removal sub-X+Y/sub-X+Y_ses-1.nwb session2.nwb
@@ -281,8 +282,8 @@ Options
 
 .. option:: --acknowledge-removal <path>
 
-    Confirm that you intentionally removed one untracked recording from
-    this local copy. Give the exact missing path relative to the Dandiset
+    Confirm that you intentionally removed one untracked recording for a
+    subject in this batch. Give the exact missing path relative to the Dandiset
     root. This option never deletes a file or changes the archive.
     A dry run previews the removal and leaves the list of local paths
     unchanged.

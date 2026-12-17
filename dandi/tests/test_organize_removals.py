@@ -87,14 +87,36 @@ def test_preview_does_not_register_untracked_files(
     assert result.exit_code == 0, message(result)
 
 
-@pytest.mark.parametrize("keep_folder", [True, False])
-def test_reused_path_is_still_in_the_inventory(
-    checkout: Path, simple1_nwb_metadata: dict[str, Any], keep_folder: bool
+def test_acknowledgment_requires_a_matching_addition(
+    checkout: Path, simple1_nwb_metadata: dict[str, Any]
 ) -> None:
     (checkout / PRIOR).unlink()
-    if not keep_folder:
-        (checkout / PRIOR).parent.rmdir()
+    result = add(checkout, simple1_nwb_metadata, ACK, PRIOR, subject="U_V")
+    assert result.exit_code == 1 and ACK in message(result)
+    assert not (checkout / "sub-U+V").exists()
+    result = add(checkout, simple1_nwb_metadata, ACK, PRIOR)
+    assert result.exit_code == 0, message(result)
+
+
+@pytest.mark.parametrize(
+    "leftover", [None, "", ".DS_Store", "Thumbs.db", "desktop.ini", "notes.txt"]
+)
+def test_reused_path_is_still_in_the_inventory(
+    checkout: Path, simple1_nwb_metadata: dict[str, Any], leftover: str | None
+) -> None:
+    (checkout / PRIOR).unlink()
+    folder = (checkout / PRIOR).parent
+    if leftover is None:
+        folder.rmdir()
+    elif leftover:
+        (folder / leftover).touch()
     result = add(checkout, simple1_nwb_metadata, ACK, PRIOR, session="1")
+    if leftover:
+        assert (folder / leftover).exists()
+    if leftover == "notes.txt":
+        assert "[ambiguous unverified]" in message(result)
+        assert "no direct NWB recordings" in message(result)
+        return
     assert result.exit_code == 0, message(result)
     (checkout / PRIOR).unlink()
     result = add(checkout, simple1_nwb_metadata)

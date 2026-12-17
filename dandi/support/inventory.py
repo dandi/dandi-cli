@@ -45,7 +45,9 @@ class Checkout:
     removals: frozenset[str] = frozenset()
     preview: bool = False
 
-    def check_removals(self, root: Path, git_paths: set[str]) -> None:
+    def check_removals(
+        self, root: Path, git_paths: set[str], subjects: set[str]
+    ) -> None:
         """Accept only exact, previously recorded, absent paths outside Git."""
         if self.problem:
             raise OrganizeImpossibleError(
@@ -62,6 +64,11 @@ class Checkout:
                 raise OrganizeImpossibleError(
                     f"{error} Specify an exact path from this local inventory, "
                     "relative to the Dandiset root."
+                )
+            if subject_key(relative) not in subjects:
+                raise OrganizeImpossibleError(
+                    f"{error} This run does not check that subject. Include "
+                    "the option when adding a recording for that subject."
                 )
             try:
                 (root / relative).lstat()

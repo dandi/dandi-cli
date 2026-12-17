@@ -78,9 +78,10 @@ from ..support.identity import (
     "acknowledge_removals",
     metavar="PATH",
     multiple=True,
-    help="Confirm an intentional removal of a missing, untracked recording "
-    "from this local inventory. Give the exact path relative to the Dandiset "
-    "root. Repeat for each removal. A dry run only previews the change.",
+    help="When adding a recording, confirm that you intentionally removed "
+    "an untracked recording for the same subject. Give its exact old path "
+    "relative to the Dandiset root. Repeat for each removal. A dry run only "
+    "previews the change.",
 )
 @click.option(
     "--allow-archive-lookup",
