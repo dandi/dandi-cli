@@ -127,13 +127,21 @@ an archive request.
 You cannot initialize an existing collection to bypass an inventory check.
 
 The organizer saves the paths in your private DANDI cache.
-It puts a random identifier in :file:`.dandi/organize-id` to associate this
-directory with the saved inventory.
+The marker file :file:`.dandi/organize-id` contains a random identifier that
+links this directory to the saved inventory.
 Keep both.
 Copying the directory does not give another copy a verified inventory.
 The organizer can detect missing files it has seen, including unpublished
 additions.
 It cannot detect a file added and removed between runs.
+
+For nested projects, use :option:`-d` to specify the destination.
+If only the saved inventory remains, the organizer stops before searching
+for a Dandiset in a parent directory.
+Restore the original marker or specify the intended destination.
+The selected Dandiset still needs to pass its inventory checks.
+If the marker, saved inventory and :file:`dandiset.yaml` are all missing,
+the directory looks like an ordinary subdirectory.
 
 Once you register the Dandiset and add its identifier to
 :file:`dandiset.yaml`, the organizer still checks for missing local files.

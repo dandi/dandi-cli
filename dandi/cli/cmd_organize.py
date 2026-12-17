@@ -21,7 +21,8 @@ from ..support.identity import (
 @click.command()
 @dandiset_path_option(
     help="The root directory of the Dandiset to organize files under. "
-    "If not specified, the Dandiset under the current directory is assumed. "
+    "By default, search this directory and its parents for the nearest Dandiset. "
+    "Use -d to choose the destination explicitly when projects are nested. "
     "For 'simulate' mode, the target Dandiset/directory must not exist.",
     type=click.Path(dir_okay=True, file_okay=False),
 )

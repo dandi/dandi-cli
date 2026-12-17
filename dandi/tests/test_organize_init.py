@@ -7,6 +7,7 @@ import shutil
 from typing import Any
 
 from click.testing import CliRunner, Result
+from pynwb.file import Subject
 import pytest
 import responses
 
@@ -14,8 +15,11 @@ from .test_manifest import URL
 from .test_organize_inventory import IDENTIFIED, add
 from .test_organize_manifest import FORCE, PRIOR, TARGET, message
 from ..cli.cmd_organize import organize
+from ..exceptions import OrganizeImpossibleError
+from ..pynwb_utils import make_nwb_file
 from ..support import manifest
 from ..support.git_inventory import GitInventory
+from ..support.inventory import find_organize_root
 
 pytestmark = pytest.mark.ai_generated
 INIT = "--init-inventory"
@@ -231,6 +235,96 @@ def test_init_from_empty_current_directory(
     )
     assert "occupied" in message(result)
     assert not (tmp_path / PRIOR).exists()
+    assert not manifest_server.calls
+
+
+@pytest.mark.parametrize(
+    "case,options",
+    [
+        ("marker", []),
+        ("directory", ["--allow-archive-lookup"]),
+        ("renamed", [FORCE]),
+        ("warning", ["--identity-check", "ambiguous", "inventory", "warn"]),
+    ],
+)
+def test_lost_marker_prevents_fallback_to_parent(
+    tmp_path: Path,
+    simple1_nwb_metadata: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    manifest_server: responses.RequestsMock,
+    case: str,
+    options: list[str],
+) -> None:
+    parent = tmp_path / "registered"
+    child = parent / "study"
+    assert initialize(child).exit_code == 0
+    (parent / "dandiset.yaml").write_text(IDENTIFIED)
+    (child / ".dandi/organize-id").unlink()
+    if case == "directory":
+        (child / ".dandi").rmdir()
+    if case == "renamed":
+        child = child.rename(parent / "renamed")
+    cwd = child if case == "marker" else child / "inputs"
+    cwd.mkdir(exist_ok=True)
+    monkeypatch.chdir(cwd)
+
+    source = tmp_path / "source.nwb"
+    make_nwb_file(
+        source,
+        subject=Subject(subject_id="X_Y"),
+        **dict[str, Any](simple1_nwb_metadata, session_id="2"),
+    )
+    args = ["--required-field=session_id", "-f", "copy", str(source)]
+    runner = CliRunner()
+    manifest_server.get(URL, json=[])
+    result = runner.invoke(organize, [*options, *args])
+    assert not manifest_server.calls
+    assert result.exit_code == 1, message(result)
+    assert str(child / ".dandi/organize-id") in message(result)
+    assert "--dandiset-path" in message(result)
+    assert not (parent / TARGET).exists() and not (child / TARGET).exists()
+
+    # An explicit destination still gets its own inventory checks.
+    result = runner.invoke(organize, ["-d", str(child), *args])
+    assert result.exit_code == 1 and "[ambiguous inventory]" in message(result)
+    assert not manifest_server.calls
+    result = runner.invoke(organize, ["-d", str(parent), *args])
+    assert result.exit_code == 0, message(result)
+    assert (parent / TARGET).is_file() and not (child / TARGET).exists()
+    assert len(manifest_server.calls) == 1
+
+
+def test_ordinary_subdirectory_finds_registered_parent(
+    tmp_path: Path, manifest_server: responses.RequestsMock
+) -> None:
+    (tmp_path / "dandiset.yaml").write_text(IDENTIFIED)
+    inputs = tmp_path / "study" / "inputs"
+    inputs.mkdir(parents=True)
+    assert find_organize_root(inputs) == tmp_path
+    assert not manifest.cache_dir().exists()
+    assert not manifest_server.calls
+
+
+def test_unreadable_inventory_cannot_redirect_to_parent(
+    tmp_path: Path,
+    manifest_server: responses.RequestsMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / "dandiset.yaml").write_text(IDENTIFIED)
+    child = tmp_path / "study"
+    assert initialize(child).exit_code == 0
+    (child / ".dandi/organize-id").unlink()
+    inventory = next(manifest.cache_dir().glob("project-*.json"))
+    original = Path.lstat
+
+    def deny_inventory(path: Path) -> Any:
+        if path == inventory:
+            raise PermissionError(path)
+        return original(path)
+
+    monkeypatch.setattr(Path, "lstat", deny_inventory)
+    with pytest.raises(OrganizeImpossibleError, match="--dandiset-path"):
+        find_organize_root(child)
     assert not manifest_server.calls
 
 

@@ -207,6 +207,43 @@ def _project_path(root: Path) -> Path:
     return manifest.cache_dir() / f"project-v1-{digest}.json"
 
 
+def find_organize_root(start: Path) -> Path:
+    """Stop at the nearest Dandiset, even if its inventory marker was lost."""
+
+    def present(path: Path) -> bool:
+        # A broken link or a read error must not redirect files to a parent.
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return False
+        return True
+
+    for root in (start, *start.parents):
+        marker = root / INVENTORY_MARKER
+        try:
+            if present(marker):
+                return root
+            if present(root / dandiset_metadata_file):
+                return Dandiset(root).path_obj
+            # A directory's inode can be reused. A cache entry alone cannot
+            # authorize placement here or in an enclosing Dandiset.
+            if present(_project_path(root)):
+                raise OrganizeImpossibleError(
+                    f"Cannot determine the destination. A saved inventory exists "
+                    f"for {root}, but {marker} is missing. Restore the original "
+                    "marker or specify the intended Dandiset with --dandiset-path."
+                )
+        except OSError as exc:
+            raise OrganizeImpossibleError(
+                f"Cannot check {root} for a Dandiset ({exc}). Check permissions "
+                "or specify the intended Dandiset with --dandiset-path."
+            ) from exc
+    raise ValueError(
+        "No --dandiset-path was provided, and no dandiset was found "
+        "in/above current directory"
+    )
+
+
 def _project_token(marker: Path) -> str:
     try:
         if marker.is_symlink() or marker.parent.is_symlink() or not marker.is_file():
