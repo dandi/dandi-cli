@@ -494,7 +494,11 @@ nothing), and so does any unrelated change.  Things to know:
 - A setup that breaks -- its pull requests move on -- fails that job for every
   pull request and for `master`, whatever they change.
 - A setup's job runs code of the listed pull requests, so list only ones you
-  would run CI for.  Its coverage is not uploaded to Codecov.
+  would run CI for.  Its coverage is uploaded to Codecov unless merging its
+  `dandi_cli` refs changed the commit tested, as the coverage would then not
+  match the lines of the commit.  Merging changes it everywhere but in the
+  runs of a pull request which contains all of them (the topmost of a stack,
+  or one combining them).
 - To reproduce a setup locally, run `merge-refs.sh` in clones of both
   repositories (it needs `gh`), build the image with
   `docker build -t dandiarchive/dandiarchive-api -f dev/django-public.Dockerfile .`
