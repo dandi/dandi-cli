@@ -55,6 +55,26 @@ def test_reextract_metadata(
     assert asset_id2 != asset_id
 
 
+@pytest.mark.ai_generated
+def test_reextract_metadata_skips_non_nwb_assets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assets = [
+        SimpleNamespace(identifier="notes", path="notes.txt"),
+        SimpleNamespace(identifier="zarr", path="sample.nwb.zarr"),
+    ]
+    draft = SimpleNamespace(
+        dandiset_id="000001",
+        version_id="draft",
+        navigate=lambda **kwargs: nullcontext((None, None, assets)),
+    )
+    monkeypatch.setattr(cmd_service_scripts, "parse_dandi_url", lambda url: draft)
+    result = CliRunner().invoke(
+        service_scripts, ["reextract-metadata", "--when=always", "DANDI:000001/draft"]
+    )
+    assert result.exit_code == 0, result.exception
+
+
 def record_only_doi_requests(request):
     if request.host in ("doi.org", "api.crossref.org"):
         # We need to capture api.crossref.org requests as doi.org redirects
