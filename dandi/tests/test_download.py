@@ -653,6 +653,33 @@ def test_download_zarr_not_ingested(
     )
 
 
+@pytest.mark.ai_generated
+def test_download_zarr_checksum_differs(
+    mocker: MockerFixture, tmp_path: Path, zarr_dandiset: SampleDandiset
+) -> None:
+    """
+    A downloaded Zarr whose checksum differs from the one the server reports
+    is reported as an error.
+    """
+    (asset,) = zarr_dandiset.dandiset.get_assets()
+    assert isinstance(asset, RemoteZarrAsset)
+    checksum = asset.get_digest().value
+    bogus = "0" * 32 + "-1--1"
+    mocker.patch.object(
+        RemoteZarrAsset,
+        "get_digest",
+        return_value=Digest(algorithm=DigestType.dandi_zarr_checksum, value=bogus),
+    )
+
+    statuses = _zarr_download_statuses(zarr_dandiset, tmp_path)
+
+    (differs,) = [s for s in statuses if s.get("checksum") == "differs"]
+    assert differs["path"] == str(Path(zarr_dandiset.dandiset_id, "sample.zarr"))
+    assert differs["status"] == "error"
+    assert differs["message"] == f"Zarr checksum: downloaded {checksum} != {bogus}"
+    assert {"status": "done", "path": differs["path"]} not in statuses
+
+
 def _zarr_download_statuses(
     dandiset: SampleDandiset,
     output_dir: Path,
