@@ -77,6 +77,34 @@ Options
         Skip content-dependent validators (pynwb, nwbinspector, ...) for each
         such file but still validate its path layout
 
+.. option:: --bids-schema <URL-or-tag>
+
+    The BIDS schema to validate BIDS datasets against, and to extract the
+    metadata of their assets by: a tag of a BIDS release (e.g., ``v1.10.0``),
+    ``stable``, ``latest`` (the schema of that version of the BIDS
+    specification), or the URL of a JSON schema (a local file as
+    ``file:///<absolute path>``).  The schema is fetched (a ``file:`` URL is
+    read in place), cached in the user's cache directory (e.g.,
+    ``~/.cache/dandi-cli/bids-schemas/`` on Linux), and given to both
+    bids-validator-deno_ and bidsschematools_, so that they use the same
+    schema.  The cached copy of a schema requested by the tag of a BIDS release
+    is reused as is (delete it to have it fetched anew); any other is checked
+    for a newer version first, and used as is if that check fails (e.g.,
+    offline).  A schema that cannot be obtained fails the command.
+
+    This option can also be set with the :envvar:`BIDS_SCHEMA` environment
+    variable, which also applies wherever else BIDS datasets are validated or
+    their metadata is extracted (e.g., by ``dandi upload``).  It is not passed
+    on to bids-validator-deno, so it does not override this option there.  By
+    default, each of them uses the schema it is bundled with, and these may
+    differ.
+
+    The installed bids-validator-deno and bidsschematools have to support the
+    schema.  A failure of bids-validator-deno (version 3.1.0, e.g., fails with
+    ``v1.9.0``) is reported as a ``BIDS.VALIDATOR_ERROR`` error, and one of
+    bidsschematools as a ``dandi.SOFTWARE_ERROR`` error for each asset whose
+    metadata it fails to extract.
+
 .. option:: --load <file>
 
     Instead of running validation, load previously saved results from the
@@ -84,6 +112,8 @@ Options
     render them.  Can be specified multiple times; cannot be combined with
     paths.
 
+.. _bids-validator-deno: https://pypi.org/project/bids-validator-deno/
+.. _bidsschematools: https://pypi.org/project/bidsschematools/
 .. _DataLad: https://www.datalad.org
 .. _git-annex: https://git-annex.branchable.com
 

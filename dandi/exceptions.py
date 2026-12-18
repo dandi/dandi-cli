@@ -85,6 +85,14 @@ class UnknownAssetError(ValueError):
     pass
 
 
+class BIDSSchemaUnavailableError(RuntimeError):
+    """
+    The BIDS schema requested for validation of BIDS datasets could not be obtained
+
+    .. versionadded:: 0.86.0
+    """
+
+
 class HTTP404Error(requests.HTTPError):
     pass
 

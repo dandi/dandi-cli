@@ -1,7 +1,8 @@
 import json
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
+from bidsschematools.schema import export_schema, load_schema
 from click.testing import CliRunner
 import pytest
 import ruamel.yaml
@@ -16,7 +17,12 @@ from ..cmd_validate import (
     validate,
 )
 from ..command import main
+from ...bids_validator_deno import bids_validate
+from ...exceptions import BIDSSchemaUnavailableError
+from ...files import bids
+from ...support import bids_schema
 from ...tests.xfail import mark_xfail_windows_python313_posixsubprocess
+from ...validate import _core as validate_core
 from ...validate._io import load_validation_jsonl
 from ...validate._types import (
     Origin,
@@ -1010,3 +1016,146 @@ def test_validate_broken_symlink_path_argument(tmp_path: Path) -> None:
     r = CliRunner().invoke(validate, [str(ds / "sub-001" / "nonexistent.nwb")])
     assert r.exit_code == 2
     assert "does not exist" in r.output
+
+
+@pytest.fixture
+def tiny_bids_dandiset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """
+    A Dandiset that is a BIDS dataset, with no BIDS schema requested or obtained
+    yet in the process
+    """
+    monkeypatch.delenv("BIDS_SCHEMA", raising=False)
+    monkeypatch.setattr(bids_schema, "_obtained", {})
+    monkeypatch.setattr(bids_schema, "_cache_dir", lambda: tmp_path / "cache")
+    ds = tmp_path / "ds"
+    ds.mkdir()
+    (ds / "dandiset.yaml").write_text("identifier: '000027'\n")
+    (ds / "dataset_description.json").write_text(
+        json.dumps({"Name": "test", "BIDSVersion": "1.10.0"})
+    )
+    (ds / "README").write_text("A dataset to test the validation of BIDS datasets\n")
+    (ds / ".bidsignore").write_text("dandiset.yaml\n")
+    return ds
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "args, env, expected",
+    [
+        ([], {}, None),
+        (["--bids-schema", "v1.10.0"], {}, "v1.10.0"),
+        ([], {"BIDS_SCHEMA": "latest"}, "latest"),
+        (["--bids-schema", "v1.10.0"], {"BIDS_SCHEMA": "latest"}, "v1.10.0"),
+        ([], {"BIDS_SCHEMA": ""}, None),
+    ],
+)
+def test_validate_bids_schema(
+    tiny_bids_dandiset: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    args: list[str],
+    env: dict[str, str],
+    expected: str | None,
+) -> None:
+    """
+    The schema of --bids-schema, or else of BIDS_SCHEMA, is obtained and given to
+    both the BIDS validator and bidsschematools
+    """
+    obtained = []
+
+    def fake_obtain(spec: str) -> Path:
+        obtained.append(spec)
+        return tmp_path / f"{spec}.json"
+
+    validator_schemas = []
+
+    def fake_bids_validate(*_args: object, **kwargs: object) -> list:
+        validator_schemas.append(kwargs.get("schema"))
+        return []
+
+    bst_schemas = []
+
+    def fake_validate_bids(*_args: object, **kwargs: object) -> list:
+        bst_schemas.append(kwargs.get("schema_path"))
+        return []
+
+    monkeypatch.setattr(bids_schema, "_obtain", fake_obtain)
+    monkeypatch.setattr(bids, "bids_validate", fake_bids_validate)
+    monkeypatch.setattr(validate_core, "validate_bids", fake_validate_bids)
+    r = CliRunner().invoke(validate, [*args, str(tiny_bids_dandiset)], env=env)
+    assert r.exit_code == 0, r.output
+    if expected is None:
+        assert obtained == []
+        assert validator_schemas == [None]
+        assert bst_schemas == [None]
+    else:
+        assert obtained == [expected]
+        assert validator_schemas == [(tmp_path / f"{expected}.json").as_uri()]
+        assert bst_schemas == [tmp_path / f"{expected}.json"]
+
+
+@pytest.mark.ai_generated
+def test_validate_bids_schema_file(
+    tiny_bids_dandiset: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Both the BIDS validator and bidsschematools validate against a local schema
+    """
+    schema = json.loads(export_schema(load_schema()))
+    # Mark the schema to tell it from the bundled ones
+    schema["schema_version"] += "+test"
+    schema["bids_version"] += "+test"
+    schema_file = tmp_path / "schema.json"
+    schema_file.write_text(json.dumps(schema))
+
+    validator_versions = []
+
+    def spy_bids_validate(*args: Any, **kwargs: Any) -> list[ValidationResult]:
+        results = bids_validate(*args, **kwargs)
+        validator_versions.append(
+            {r.origin.standard_schema_version for r in results} - {None}
+        )
+        return results
+
+    bst_schema_paths = []
+    bst_versions = []
+    real_validate_bids = validate_core.validate_bids
+
+    def spy_validate_bids(*args: Any, **kwargs: Any) -> list[ValidationResult]:
+        results = real_validate_bids(*args, **kwargs)
+        bst_schema_paths.append(kwargs["schema_path"])
+        bst_versions.append({r.origin.standard_version for r in results})
+        return results
+
+    monkeypatch.setattr(bids, "bids_validate", spy_bids_validate)
+    monkeypatch.setattr(validate_core, "validate_bids", spy_validate_bids)
+    r = CliRunner().invoke(
+        validate,
+        ["--bids-schema", schema_file.resolve().as_uri(), str(tiny_bids_dandiset)],
+    )
+    # Not the exit code: whether the lack of subjects is an error is up to the
+    # schema, i.e., to the version of bidsschematools it comes from
+    assert "VALIDATOR_ERROR" not in r.output, r.output
+    assert "SOFTWARE_ERROR" not in r.output, r.output
+    assert validator_versions == [{schema["schema_version"]}]
+    assert bst_schema_paths == [schema_file.resolve()]
+    assert bst_versions == [{schema["bids_version"]}]
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("subpath", ["", "dataset_description.json"])
+def test_validate_bids_schema_unavailable(
+    tiny_bids_dandiset: Path, subpath: str
+) -> None:
+    """
+    A schema that cannot be obtained fails validation, also when
+    dataset_description.json rather than the dataset is given
+    """
+    r = CliRunner().invoke(
+        validate,
+        ["--bids-schema", "no-such-schema", str(tiny_bids_dandiset / subpath)],
+    )
+    assert r.exit_code != 0, r.output
+    assert isinstance(r.exception, (SystemExit, BIDSSchemaUnavailableError))
+    out = r.output + str(r.exception)
+    assert "'no-such-schema' is neither a tag" in out

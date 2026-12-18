@@ -40,6 +40,8 @@ from .dandiapi import DandiAPIClient, RemoteAsset
 from .dandiset import AssetView, Dandiset
 from .exceptions import NotFoundError, UploadError, UploadValidationError
 from .files import (
+    BIDSAsset,
+    BIDSDatasetDescriptionAsset,
     DandiFile,
     DandisetMetadataFile,
     GenericAsset,
@@ -49,6 +51,7 @@ from .files import (
 )
 from .misctypes import Digest
 from .support import pyout as pyouts
+from .support.bids_schema import get_bids_schema_path
 from .support.pyout import naturalsize
 from .utils import ensure_datetime, path_is_subpath, pluralize
 from .validate._io import write_validation_jsonl
@@ -289,6 +292,13 @@ def upload(
         dandi_files.append(dandiset.metadata_file())
         dandi_files.extend(selected)
         lgr.info(f"Found {len(dandi_files)} files to consider")
+        if any(
+            isinstance(df, (BIDSAsset, BIDSDatasetDescriptionAsset))
+            for df in dandi_files
+        ):
+            # Fail before uploading anything, rather than with each BIDS file, if
+            # BIDS_SCHEMA requests a BIDS schema that cannot be obtained
+            get_bids_schema_path()
 
         # We will keep a shared set of "being processed" paths so
         # we could limit the number of them until
