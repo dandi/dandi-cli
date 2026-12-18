@@ -13,7 +13,7 @@ from dandi.consts import (
     VIDEO_FILE_EXTENSIONS,
     ZARR_EXTENSIONS,
 )
-from dandi.exceptions import UnknownAssetError
+from dandi.exceptions import NWBDirectoryError, UnknownAssetError
 
 from .bases import DandiFile, GenericAsset, ImageAsset, LocalAsset, NWBAsset, VideoAsset
 from .bids import (
@@ -44,6 +44,8 @@ class DandiFileType(Enum):
                 if is_empty_zarr(path):
                     raise UnknownAssetError("Empty directories cannot be Zarr assets")
                 return DandiFileType.ZARR
+            if path.suffix == ".nwb":
+                raise NWBDirectoryError(path)
             raise UnknownAssetError(
                 f"Directory has unrecognized suffix {path.suffix!r}"
             )
