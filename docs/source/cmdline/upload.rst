@@ -66,9 +66,19 @@ Options
     How to synchronize Zarr assets with the server:
 
     - ``full`` [default] — make the Zarr on the server identical to the local
-      one, deleting entries on the server that do not exist locally
-    - ``patch`` — upload new and changed entries only, without deleting
-      anything on the server
+      one, deleting entries on the server that do not exist locally, and
+      verify that its checksum matches that of the local one
+    - ``patch`` — upload new and changed entries only, leaving entries on the
+      server that do not exist locally in place.  As the Zarr on the server is
+      then expected to differ from the local one, its checksum is not
+      compared.
+
+    In either mode, an entry on the server that conflicts with a local one (a
+    file where the local Zarr has a directory of the same name, or the
+    reverse) is deleted.
+
+    ``patch`` is meant for uploading changes to a Zarr that was only partly
+    downloaded; see :ref:`partial_zarr`.
 
 
 Development Options

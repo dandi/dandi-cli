@@ -10,6 +10,11 @@ List :file:`*.nwb` files' and Dandisets' metadata.
 The arguments may be either :ref:`resource identifiers <resource_ids>` or paths
 to local files/directories.
 
+If a resource identifier points inside a Zarr asset (e.g.,
+``dandi://dandi/000108/sub-1/file.ome.zarr/0``), the entries under that
+location within the Zarr are listed as well, with only their paths and sizes;
+see :ref:`zarr_entry_urls`.
+
 Options
 -------
 
