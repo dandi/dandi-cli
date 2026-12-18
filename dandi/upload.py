@@ -154,6 +154,17 @@ def upload(
 ) -> None:
     if paths:
         paths = [Path(p).absolute() for p in paths]
+        # With --sync, a path removed locally selects its assets for deletion on
+        # the server.  Otherwise, a missing path (e.g. a typo) would match
+        # nothing and be skipped silently.  A broken symlink, e.g. unfetched
+        # DataLad/git-annex content, still counts as existing.
+        if not sync:
+            missing = [p for p in paths if not os.path.lexists(p)]
+            if missing:
+                raise FileNotFoundError(
+                    f"{pluralize(len(missing), 'path')} to upload not found: "
+                    + ", ".join(map(str, missing))
+                )
         dandiset = Dandiset.find(os.path.commonpath(paths))
     else:
         dandiset = Dandiset.find(None)

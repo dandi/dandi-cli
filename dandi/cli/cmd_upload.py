@@ -115,6 +115,7 @@ def upload(
     By default all .nwb, .zarr, and .ngff assets in the Dandiset (ignoring
     directories starting with a period) will be considered for the upload.  You
     can point to specific files you would like to validate and have uploaded.
+    Paths that do not exist are an error, unless --sync is given.
     """
     # Avoid heavy imports by importing with function:
     from ..upload import upload as upload_
