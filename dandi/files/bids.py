@@ -172,6 +172,10 @@ class BIDSDatasetDescriptionAsset(LocalFileAsset):
     _lock: Lock = field(init=False, default_factory=Lock, repr=False, compare=False)
 
     @property
+    def is_bids(self) -> bool:
+        return True
+
+    @property
     def bids_root(self) -> Path:
         """
         The directory on the filesystem in which the BIDS dataset is located
@@ -397,6 +401,10 @@ class BIDSAsset(LocalFileAsset):
     bids_dataset_description_ref: weakref.ref[BIDSDatasetDescriptionAsset]
 
     @property
+    def is_bids(self) -> bool:
+        return True
+
+    @property
     def bids_dataset_description(self) -> BIDSDatasetDescriptionAsset:
         """
         The :file:`dataset_description.json` file for the containing dataset
@@ -520,7 +528,7 @@ class ZarrBIDSAsset(ZarrAsset, BIDSAsset):
     ) -> BareAsset:
         metadata = self.get_bids_metadata(digest)
         metadata.encodingFormat = ZARR_MIME_TYPE
-        if self.path.endswith(".ome.zarr"):
+        if self.is_ome:
             _add_data_standard(metadata, StandardsType(**ome_ngff_standard))
         return metadata
 

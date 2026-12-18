@@ -420,23 +420,25 @@ def _validate_zarr2_metadata(
     ]
 
 
-def _is_empty_group(group: Any) -> bool:
-    """
-    Return whether a `zarr.Group` has no child arrays or groups.
+#: The files of a Zarr group's own metadata, which do not make it non-empty
+GROUP_METADATA_FILES = frozenset({".zgroup", ".zattrs", ".zmetadata", "zarr.json"})
 
-    In zarr-python 2.x ``bool(group)`` / ``len(group)`` is a cheap check, but in
-    zarr-python 3.x both eagerly iterate the group's members, which raises if
-    the underlying directory contains non-Zarr files (e.g. an arbitrary
-    ``a/b/c/...`` tree) or arrays with metadata that the new library can't
-    parse (e.g. legacy ``>u1`` dtypes). Treat any such failure as "not empty"
-    — there is *some* content there, even if it's not a valid Zarr member —
-    so we don't spuriously report ``dandi_zarr.empty_group``.
+
+def _is_empty_group(root: LocalZarrEntry) -> bool:
     """
-    try:
-        return len(group) == 0
-    except Exception as exc:
-        lgr.debug("Could not determine emptiness of Zarr group %r: %s", group, exc)
-        return False
+    Whether the Zarr group at ``root`` holds nothing to upload but its own
+    metadata.  Anything else is content, even if not a valid Zarr member.
+    """
+    # Not len(group), which skips (with a warning) members zarr does not recognize
+    return not any(
+        e.name not in GROUP_METADATA_FILES and (not e.is_dir() or _has_files(e))
+        for e in root.iterdir()
+    )
+
+
+def _has_files(directory: LocalZarrEntry) -> bool:
+    """Whether a directory in a Zarr file tree holds any file to upload"""
+    return any(not e.is_dir() or _has_files(e) for e in directory.iterdir())
 
 
 def _is_zarr_array_dir(path: Path) -> bool:
@@ -618,9 +620,17 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
         metadata = get_default_metadata(self.filepath, digest=digest)
         metadata.encodingFormat = ZARR_MIME_TYPE
         metadata.path = self.path
-        if self.path.endswith(".ome.zarr"):
+        if self.is_ome:
             _add_data_standard(metadata, StandardsType(**ome_ngff_standard))
         return metadata
+
+    @property
+    def is_nwb(self) -> bool:
+        return self.filepath.name.endswith(".nwb.zarr")
+
+    @property
+    def is_ome(self) -> bool:
+        return self.filepath.name.endswith(".ome.zarr")
 
     def get_validation_errors(
         self,
@@ -645,7 +655,7 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
                 )
             )
 
-        if self.path.endswith(".nwb.zarr") and sys.version_info < NWB_ZARR_MIN_PYTHON:
+        if self.is_nwb and sys.version_info < NWB_ZARR_MIN_PYTHON:
             errors.append(
                 ValidationResult(
                     origin=ORIGIN_VALIDATION_DANDI_ZARR,
@@ -735,7 +745,6 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
                 # cannot parse some V2 array metadata written by zarr-python
                 # 2.x, such as object arrays with a fill value of 0 or the
                 # `json2` codec, both found in NWB files written by hdmf-zarr.
-                # `_is_empty_group` already tolerates such members.
                 data = zarr.open(str(self.filepath), mode="r", use_consolidated=False)
             except Exception as e:
                 if devel_debug:
@@ -757,7 +766,7 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
                     )
                 )
                 data = None
-            if isinstance(data, zarr.Group) and _is_empty_group(data):
+            if isinstance(data, zarr.Group) and _is_empty_group(self.filetree):
                 errors.append(
                     ValidationResult(
                         origin=ORIGIN_VALIDATION_DANDI_ZARR,

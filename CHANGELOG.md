@@ -1,3 +1,30 @@
+# 0.85.0 (Tue Dec 08 2026)
+
+#### 🚀 Enhancement
+
+- Add deferred ingestion handling for zarrs [#1997](https://github.com/dandi/dandi-cli/pull/1997) ([@naglepuff](https://github.com/naglepuff))
+
+#### 🐛 Bug Fix
+
+- Do not let the warnings filter decide whether a Zarr group is empty [#2015](https://github.com/dandi/dandi-cli/pull/2015) ([@yarikoptic](https://github.com/yarikoptic) [@yarikoptic-gitmate](https://github.com/yarikoptic-gitmate))
+- Do not count the chunk keys of Zarr arrays towards the depth limit [#2008](https://github.com/dandi/dandi-cli/pull/2008) ([@claude](https://github.com/claude) [@CodyCBakerPhD](https://github.com/CodyCBakerPhD))
+
+#### 🏠 Internal
+
+- CI: drop the merged #1997 from the development setups [#2014](https://github.com/dandi/dandi-cli/pull/2014) ([@yarikoptic](https://github.com/yarikoptic) [@yarikoptic-gitmate](https://github.com/yarikoptic-gitmate))
+- CI: list #1988 instead of #2007 in the zarr-publishing setup, trim comments [#2012](https://github.com/dandi/dandi-cli/pull/2012) ([@yarikoptic](https://github.com/yarikoptic) [@yarikoptic-gitmate](https://github.com/yarikoptic-gitmate))
+- CI: test "development setups" combining dandi-archive and dandi-cli PRs [#2005](https://github.com/dandi/dandi-cli/pull/2005) ([@claude](https://github.com/claude) [@yarikoptic-gitmate](https://github.com/yarikoptic-gitmate))
+
+#### Authors: 5
+
+- Claude ([@claude](https://github.com/claude))
+- Cody Baker ([@CodyCBakerPhD](https://github.com/CodyCBakerPhD))
+- Michael Nagler ([@naglepuff](https://github.com/naglepuff))
+- Yaroslav Halchenko ([@yarikoptic](https://github.com/yarikoptic))
+- Yaroslav Halchenko (AI-driven) ([@yarikoptic-gitmate](https://github.com/yarikoptic-gitmate))
+
+---
+
 # 0.84.0 (Tue Dec 01 2026)
 
 #### 🚀 Enhancement
