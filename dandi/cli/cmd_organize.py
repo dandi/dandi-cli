@@ -10,12 +10,19 @@ from .base import (
 )
 from ..consts import dandi_layout_fields
 from ..organize import CopyMode, FileOperationMode, OrganizeInvalid
+from ..support.identity import (
+    IDENTITY_ACTIONS,
+    IDENTITY_CONTEXTS,
+    IDENTITY_FINDINGS,
+    IdentityRules,
+)
 
 
 @click.command()
 @dandiset_path_option(
     help="The root directory of the Dandiset to organize files under. "
-    "If not specified, the Dandiset under the current directory is assumed. "
+    "By default, search this directory and its parents for the nearest Dandiset. "
+    "Use -d to choose the destination explicitly when projects are nested. "
     "For 'simulate' mode, the target Dandiset/directory must not exist.",
     type=click.Path(dir_okay=True, file_okay=False),
 )
@@ -29,7 +36,8 @@ from ..organize import CopyMode, FileOperationMode, OrganizeInvalid
 @click.option(
     "-f",
     "--files-mode",
-    help="If 'dry' - no action is performed, suggested renames are printed. "
+    help="If 'dry', print proposed paths without placing files. "
+    "The command can still make requests and update caches. "
     "If 'simulate' - hierarchy of empty files at --dandiset-path is created. "
     "Note that previous layout should be removed prior to this operation.  "
     "If 'auto' - whichever of symlink, hardlink, copy is allowed by system. "
@@ -66,6 +74,55 @@ from ..organize import CopyMode, FileOperationMode, OrganizeInvalid
 )
 @click.argument("paths", nargs=-1, type=click.Path(exists=True))
 @click.option("-J", "--jobs", type=int, help="Number of jobs during organization")
+@click.option(
+    "--init-inventory",
+    is_flag=True,
+    help="Start a local recording inventory for a new, unregistered Dandiset. "
+    "Use once, before or with the first addition. The destination must be "
+    "empty except for an optional dandiset.yaml. No Git or archive access is needed.",
+)
+@click.option(
+    "--acknowledge-removal",
+    "acknowledge_removals",
+    metavar="PATH",
+    multiple=True,
+    help="When adding a recording, confirm that you intentionally removed "
+    "an untracked recording for the same subject. Give its exact old path "
+    "relative to the Dandiset root. Repeat for each removal. A dry run only "
+    "previews the change.",
+)
+@click.option(
+    "--allow-archive-lookup",
+    is_flag=True,
+    help="Allow subject-specific public draft searches only when the available "
+    "inventory or IDs are insufficient. The search sends a subject pattern.",
+)
+@click.option(
+    "--force-latest",
+    "--archive-lookup",
+    "force_latest",
+    is_flag=True,
+    help="Require a live public draft search for each incoming subject, even "
+    "with complete local evidence. Sends subject patterns to the archive.",
+)
+@click.option(
+    "--identity-check",
+    "identity_checks",
+    metavar="CONTEXT FINDING ACTION",
+    multiple=True,
+    type=(
+        click.Choice(IDENTITY_CONTEXTS),
+        click.Choice(IDENTITY_FINDINGS),
+        click.Choice(IDENTITY_ACTIONS),
+    ),
+    help="Choose error (default) or warn for each finding. A conflict means IDs "
+    "differ, unverified means an ID is unknown, and inventory means recording "
+    "paths may be missing. Use plain for local labels with only letters and "
+    "digits, ambiguous for other local labels, or archive for draft evidence. "
+    "Ambiguous additions need a complete inventory. Add --identity-check plain "
+    "inventory error to require completeness for plain additions too. "
+    "Repeat as needed. Warnings allow placement and can mix different IDs.",
+)
 @devel_debug_option()
 @map_to_click_exceptions
 def organize(
@@ -77,7 +134,12 @@ def organize(
     media_files_mode: CopyMode | None,
     update_external_file_paths: bool,
     jobs: int | None,
+    allow_archive_lookup: bool = False,
+    force_latest: bool = False,
     devel_debug: bool = False,
+    identity_checks: IdentityRules = (),
+    acknowledge_removals: tuple[str, ...] = (),
+    init_inventory: bool = False,
 ) -> None:
     """(Re)organize NWB files according to their metadata.
 
@@ -117,9 +179,33 @@ def organize(
     distinct subject IDs, or distinct session (tissue sample, slice, cell) IDs
     of a subject, would get the same label or labels differing only in case.
 
-    Reusing a BIDS identifier label containing "+" requires matching
-    metadata for all local recordings that use it. Files absent from a
-    partial checkout cannot be checked.
+    Before reusing a subject folder, the command checks the subject IDs
+    of the recordings already there, even for names like sub-Mouse7.
+    It also checks ambiguous session, tissue sample, slice and cell labels.
+    A conflicting ID or insufficient evidence stops the operation by default.
+    For a JSON Lines export, the command verifies IDs against current files before
+    using them. It uses the local metadata cache and reads files on a miss.
+    It caches original NWB metadata after copying, moving or hard-linking
+    unchanged recordings.
+
+    Organize additions against an up-to-date local copy of the Dandiset.
+    A partial download can hide conflicts. In a Git checkout, restore missing
+    tracked paths first. Before dropping a locked git-annex file, read
+    its metadata with dandi ls while the content is available. The CLI
+    can then verify IDs offline using the same link path and checksum.
+
+    For a registered DANDI draft, the command tries to refresh the public
+    manifest using only the Dandiset ID. Setting DANDI_INSTANCE to another
+    archive disables public requests and reuse of saved production records.
+    A saved manifest or complete Git checkout can supply paths offline.
+    The manifest can lag behind draft edits. Upload checks the target draft
+    separately.
+
+    Use --allow-archive-lookup to permit subject searches for missing
+    evidence, or --force-latest to require a current draft search. These
+    options send subject patterns. A matching dropped SHA-256 link can
+    identify the archived content. Archive IDs can be edited separately
+    from IDs in the NWB file.
 
     You can visit https://dandiarchive.org for a growing collection of
     (re)organized dandisets.
@@ -136,4 +222,9 @@ def organize(
         media_files_mode=media_files_mode,
         required_fields=required_fields,
         jobs=jobs,
+        allow_archive_lookup=allow_archive_lookup,
+        force_latest=force_latest,
+        identity_checks=identity_checks,
+        acknowledge_removals=acknowledge_removals,
+        init_inventory=init_inventory,
     )

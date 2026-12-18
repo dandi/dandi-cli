@@ -10,6 +10,7 @@ from typing import Any, NoReturn
 from click.testing import CliRunner
 import dandischema.utils
 from pynwb import NWBHDF5IO
+from pynwb.file import Subject
 import pytest
 import ruamel.yaml
 
@@ -35,7 +36,7 @@ from ..organize import (
     validate_organized_path,
     validate_organized_path_metadata,
 )
-from ..pynwb_utils import _get_image_series, copy_nwb_file, get_object_id
+from ..pynwb_utils import _get_image_series, copy_nwb_file, get_object_id, make_nwb_file
 from ..utils import find_files, list_paths, on_windows, yaml_load
 from ..validate._types import ORIGIN_VALIDATION_DANDI_LAYOUT, Severity
 
@@ -190,6 +191,19 @@ def test_get_existing_labels(tmp_path: Path) -> None:
 
 
 @pytest.mark.ai_generated
+def test_existing_dotted_labels(tmp_path: Path) -> None:
+    folder = tmp_path / "sub-M.1"
+    folder.mkdir()
+    recording = folder / "sub-M.1_ses-day.2_tis-sample.3.nwb"
+    recording.touch()
+    assert get_existing_labels(tmp_path) == {
+        ("sub", None): {"M.1": {recording}},
+        ("ses", "M.1"): {"day.2": {recording}},
+        ("tis", "M.1"): {"sample.3": {recording}},
+    }
+
+
+@pytest.mark.ai_generated
 @pytest.mark.parametrize(
     "existing, incoming",
     [
@@ -226,9 +240,59 @@ def test_incremental_session_scope(tmp_path: Path) -> None:
         metadata = [dict(path="new.nwb", subject_id=subject, session_id="day1")]
         if subject == "X":
             with pytest.raises(OrganizeImpossibleError, match="session_id"):
-                create_unique_filenames_from_metadata(metadata, existing_labels=labels)
+                create_unique_filenames_from_metadata(
+                    metadata,
+                    existing_labels=labels,
+                    lookup=lambda path: {"subject_id": "X"},
+                )
         else:
             create_unique_filenames_from_metadata(metadata, existing_labels=labels)
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "field, entity",
+    [
+        ("session_id", "ses"),
+        ("tissue_sample_id", "tis"),
+        ("slice_id", "slice"),
+        ("cell_id", "cell"),
+    ],
+)
+@pytest.mark.parametrize(
+    "label, original", [("D-1", "D_1"), ("D+1", "D_1"), ("D,1", "D,1"), ("D 1", "D 1")]
+)
+def test_reuse_label_within_subject(
+    tmp_path: Path, field: str, entity: str, label: str, original: str
+) -> None:
+    folder = tmp_path / "sub-X"
+    folder.mkdir()
+    stem = f"sub-X_{entity}-{label}"
+    first = folder / f"{stem}_behavior.nwb"
+    second = folder / f"{stem}_ecephys.nwb"
+    first.touch()
+    second.touch()
+    labels = get_existing_labels(tmp_path)
+    incoming = {"path": "new.nwb", "subject_id": "X", field: original}
+    prior = {path: {"subject_id": "X", field: original} for path in (first, second)}
+
+    result = create_unique_filenames_from_metadata(
+        [incoming],
+        required_fields=[field],
+        existing_labels=labels,
+        lookup=prior.__getitem__,
+    )
+    assert result[0]["dandi_filename"] == f"{stem}.nwb"
+
+    # Even one missing or conflicting ID rules out reuse.
+    for evidence in ({}, {field: "D-1"}):
+        prior[second] = {"subject_id": "X", **evidence}
+        problem = "Conflicting" if evidence else "Cannot verify"
+        with pytest.raises(OrganizeImpossibleError, match=f"{problem} {field}") as exc:
+            create_unique_filenames_from_metadata(
+                [incoming], existing_labels=labels, lookup=prior.__getitem__
+            )
+        assert str(second) in str(exc.value)
 
 
 @pytest.mark.ai_generated
@@ -837,17 +901,28 @@ def test_nwb_asset_layout_validation(
 @pytest.mark.ai_generated
 @mark_xfail_windows_python313_posixsubprocess
 @pytest.mark.parametrize(
-    "existing, expected_session", [(False, "session+id1"), (True, "session-id1")]
+    "existing, expected_session",
+    [(None, "session+id1"), ("session_id1", "session-id1"), ("session-id1", None)],
 )
 def test_organize_required_field(
-    simple2_nwb: Path, tmp_path: Path, existing: bool, expected_session: str
+    simple1_nwb_metadata: dict[str, Any],
+    simple2_nwb: Path,
+    tmp_path: Path,
+    existing: str | None,
+    expected_session: str | None,
 ) -> None:
     (tmp_path / dandiset_metadata_file).write_text("{}\n")
     folder = tmp_path / "sub-mouse001"
     legacy = folder / "sub-mouse001_ses-session-id1_behavior.nwb"
     if existing:
         folder.mkdir()
-        legacy.touch()
+        make_nwb_file(
+            legacy,
+            subject=Subject(subject_id="mouse001"),
+            **dict[str, Any](
+                simple1_nwb_metadata, identifier="previous", session_id=existing
+            ),
+        )
     r = CliRunner().invoke(
         organize,
         [
@@ -856,10 +931,19 @@ def test_organize_required_field(
             "--dandiset-path",
             str(tmp_path),
             "--required-field=session_id",
+            "--identity-check",
+            "ambiguous",
+            "inventory",
+            "warn",
             str(simple2_nwb),
         ],
     )
-    assert r.exit_code == 0
+    if expected_session is None:
+        assert r.exit_code != 0
+        assert "Conflicting session_id" in r.output + str(r.exception)
+        assert list(folder.iterdir()) == [legacy]
+        return
+    assert r.exit_code == 0, (r.output, r.exception)
     expected = [
         tmp_path / dandiset_metadata_file,
         folder / f"sub-mouse001_ses-{expected_session}.nwb",
@@ -867,6 +951,50 @@ def test_organize_required_field(
     if existing:
         expected.append(legacy)
     assert list_paths(tmp_path) == expected
+
+
+@pytest.mark.ai_generated
+@mark_xfail_windows_python313_posixsubprocess
+@pytest.mark.parametrize("session", ["day.1", "day_1"])
+def test_organize_dotted_session(
+    simple1_nwb_metadata: dict[str, Any], tmp_path: Path, session: str
+) -> None:
+    root = tmp_path / "dataset"
+    folder = root / "sub-X"
+    folder.mkdir(parents=True)
+    (root / dandiset_metadata_file).write_text("{}\n")
+    old = folder / "sub-X_ses-day.1_behavior.nwb"
+    incoming = tmp_path / "incoming.nwb"
+    for path, value in [(old, "day.1"), (incoming, session)]:
+        make_nwb_file(
+            path,
+            subject=Subject(subject_id="X"),
+            **dict[str, Any](
+                simple1_nwb_metadata, identifier=path.stem, session_id=value
+            ),
+        )
+    result = CliRunner().invoke(
+        organize,
+        [
+            "-d",
+            str(root),
+            "-f",
+            "copy",
+            "--required-field=session_id",
+            "--identity-check",
+            "ambiguous",
+            "inventory",
+            "warn",
+            str(incoming),
+        ],
+    )
+    if session == "day.1":
+        assert result.exit_code == 0, (result.output, result.exception)
+        assert set(folder.iterdir()) == {old, folder / "sub-X_ses-day.1.nwb"}
+    else:
+        assert result.exit_code != 0
+        assert "Conflicting session_id" in result.output + str(result.exception)
+        assert list(folder.iterdir()) == [old]
 
 
 @pytest.mark.ai_generated
@@ -935,3 +1063,43 @@ def test_organize_reports_metadata_exception_reason(
     assert matching, f"reason not reported in warnings: {warnings}"
     assert str(simple2_nwb) in matching[0]
     assert "dandi --log-level DEBUG organize" in matching[0]
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "field,entity",
+    [
+        ("session_id", "ses"),
+        ("tissue_sample_id", "tis"),
+        ("slice_id", "slice"),
+        ("cell_id", "cell"),
+    ],
+)
+@pytest.mark.parametrize("subject,label", [("A", "A"), ("A_B", "A-B")])
+def test_secondary_label_checks_original_subject(
+    tmp_path: Path, field: str, entity: str, subject: str, label: str
+) -> None:
+    folder = tmp_path / f"sub-{label}"
+    folder.mkdir()
+    prior = folder / f"sub-{label}_{entity}-D-1.nwb"
+    prior.touch()
+    incoming = {"path": "new.nwb", "subject_id": subject, field: "D_1"}
+    calls = []
+
+    def lookup(path: Path) -> dict:
+        calls.append(path)
+        return {"subject_id": earlier, field: "D_1"}
+
+    for earlier in (subject, "other"):
+        calls.clear()
+        labels = get_existing_labels(tmp_path)
+        if earlier == subject:
+            create_unique_filenames_from_metadata(
+                [incoming], existing_labels=labels, lookup=lookup
+            )
+        else:
+            with pytest.raises(OrganizeImpossibleError, match="subject_id"):
+                create_unique_filenames_from_metadata(
+                    [incoming], existing_labels=labels, lookup=lookup
+                )
+        assert calls == [prior]

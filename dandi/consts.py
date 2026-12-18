@@ -228,6 +228,17 @@ BIDS_DATASET_DESCRIPTION = "dataset_description.json"
 
 BIDS_IGNORE_FILE = ".bidsignore"
 
+#: Label fields for which distinct values must not end up with the same label
+#: (or with labels differing only in case); see `_assign_labels`
+NWB_ID_FIELDS = (
+    "subject_id",
+    "session_id",
+    "tissue_sample_id",
+    "slice_id",
+    "cell_id",
+)
+
+
 # Fields which would be used to compose organized filenames
 # TODO: add full description into command --help etc
 # Order matters!

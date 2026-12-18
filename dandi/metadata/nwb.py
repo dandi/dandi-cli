@@ -1,17 +1,24 @@
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
+from functools import wraps
 import os.path
 from pathlib import Path
 import re
-from typing import Any
+from stat import S_ISREG
+import time
+from typing import Any, NamedTuple
 
 from dandischema import models
+from fscacher import annex_key_fingerprint
 
 from .core import add_common_metadata, prepare_metadata
 from .util import process_ndtypes
 from .. import get_logger
-from ..consts import metadata_all_fields
+from ..consts import NWB_ID_FIELDS, metadata_all_fields
 from ..files import bids, dandi_file, find_bids_dataset_description
 from ..misctypes import DUMMY_DANDI_ETAG, Digest, LocalReadableFile, Readable
 from ..pynwb_utils import (
@@ -22,13 +29,215 @@ from ..pynwb_utils import (
     metadata_cache,
     nwb_has_external_links,
 )
+from ..support.digests import get_digest
 from ..utils import find_parent_directory_containing
 
 lgr = get_logger()
 
 
-# Disable this for clean hacking
-@metadata_cache.memoize_path
+class _FileState(NamedTuple):
+    device: int
+    inode: int
+    size: int
+    modified: int
+    changed: int
+
+
+def _file_state(path: Path) -> _FileState | None:
+    try:
+        st = path.lstat()
+    except OSError:
+        return None
+    if not S_ISREG(st.st_mode):
+        return None
+    return _FileState(st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+# A seed applies only while populating a single entry through the ordinary
+# memoized function. Its public signature and cache keys stay unchanged.
+_seed: ContextVar[tuple[Path, _FileState, dict[str, Any]] | None] = ContextVar(
+    "organized_nwb_metadata", default=None
+)
+
+
+class _OrganizeCache:
+    """Transfer original metadata to unchanged recordings at their final paths."""
+
+    def __init__(self) -> None:
+        self.sources: dict[str, _FileState | None] = {}
+        self.pending: list[tuple[Path, _FileState, dict[str, Any]]] = []
+
+    def watch(self, paths: Iterable[str]) -> None:
+        """Snapshot inputs before their metadata is read."""
+        if os.getenv("DANDI_CACHE", os.getenv("FSCACHER_CACHE")) != "ignore":
+            self.sources = {path: _file_state(Path(path)) for path in paths}
+
+    @contextmanager
+    def transfer(
+        self, original: dict[str, Any], target: Path, *, copying: bool
+    ) -> Iterator[None]:
+        """Track a successful copy, same-filesystem move or hard link."""
+        source = Path(original["path"])
+        before = self.sources.get(original["path"])
+        if not before or "bids_version" in original or _file_state(source) != before:
+            yield
+            return
+        yield
+        after = _file_state(target)
+        if after is None or after.size != before.size:
+            return
+        if copying:
+            # GNU cp may set a fresh destination mtime. Recheck the source,
+            # including its change time, instead of relying on that timestamp.
+            if _file_state(source) != before:
+                return
+        elif after != before._replace(changed=after.changed):
+            # A rename or hard link can change ctime, but retains the inode.
+            return
+        self.pending.append((target, after, original))
+
+    def prime(self) -> None:
+        if not self.pending:
+            return
+        # fscacher skips files modified within 10 ms. Give a fresh batch a
+        # single settling interval, then recheck each file inside the getter.
+        now = time.time_ns()
+        if any(0 <= now - state.modified < 10_000_000 for _, state, _ in self.pending):
+            time.sleep(0.01)
+        for target, state, original in self.pending:
+            try:
+                if find_bids_dataset_description(target):
+                    continue
+                token = _seed.set((target, state, original))
+                try:
+                    get_metadata(target)
+                finally:
+                    _seed.reset(token)
+            except Exception as exc:
+                lgr.debug("Cannot prime the metadata cache for %s: %s", target, exc)
+
+
+# Keep the ordinary, stat-keyed getter authoritative for readable files.  A
+# locked link can disappear between reading metadata and publishing its IDs.
+# Include the original key in the call as well as fscacher's path fingerprint.
+_HASH_KEY = re.compile(r"SHA(256|512)E?-s([0-9]+)--([0-9a-f]+)(?:[.].*)?")
+
+
+def _annex_key(path: Path) -> str | None:
+    fingerprint = annex_key_fingerprint(path)
+    if not fingerprint:
+        return None
+    _, key = fingerprint
+    match = _HASH_KEY.fullmatch(key)
+    if not match or len(match[3]) * 4 != int(match[1]):
+        return None
+    # Only trust paths in this checkout's object store, not an arbitrary
+    # symlink to a similarly named directory or a different repository.
+    target = Path(os.path.abspath(path.parent / os.readlink(path)))
+    store = target.parents[3]
+    if (
+        store.parts[-3:] != (".git", "annex", "objects")
+        or store.parents[1].parent not in path.parents
+        or target.resolve() != target
+        or find_bids_dataset_description(path)
+    ):
+        return None
+    return str(key)
+
+
+@metadata_cache.memoize_path(
+    custom_fingerprint=annex_key_fingerprint, exclude_kwargs=["ids", "state"]
+)
+def _annex_ids(
+    path: Path,
+    key: str,
+    ids: dict[str, str] | None = None,
+    state: _FileState | None = None,
+) -> dict[str, str]:
+    # Never cache a miss. The same content may be retrieved later.
+    if ids is None or not state:
+        raise FileNotFoundError(path)
+    match = _HASH_KEY.fullmatch(key)
+    assert match is not None
+    if (
+        state.size != int(match[2])
+        or get_digest(path, "sha" + match[1]) != match[3]
+        or _annex_key(path) != key
+        or _file_state(path.resolve()) != state
+    ):
+        raise ValueError("Annex key does not match the recording")
+    return ids
+
+
+def get_cached_annex_ids(path: Path) -> dict[str, str]:
+    """Return verified local IDs only for a dropped recording, never an input file."""
+    try:
+        if (
+            os.getenv("DANDI_CACHE", os.getenv("FSCACHER_CACHE")) == "ignore"
+            or path.exists()
+            or not (key := _annex_key(path))
+        ):
+            return {}
+        ids = _annex_ids(path, key)
+        if (
+            isinstance(ids, dict)
+            and "subject_id" in ids
+            and all(
+                k in NWB_ID_FIELDS and isinstance(v, str) and v.strip()
+                for k, v in ids.items()
+            )
+            and _annex_key(path) == key
+            and not path.exists()
+        ):
+            return ids
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except Exception as exc:
+        lgr.debug("Cannot recover annex identifiers for %s: %s", path, exc)
+    return {}
+
+
+def _cache_nwb_metadata(
+    getter: Callable[..., dict[str, Any]],
+) -> Callable[..., dict[str, Any]]:
+    # Keep the original function name, arguments and version tokens so old
+    # filesystem hits can populate the second cache without NWB extraction.
+    read: Callable[..., dict[str, Any]] = metadata_cache.memoize_path(getter)
+
+    @wraps(getter)
+    def wrapped(
+        path: str | Path | Readable, digest: Digest | None = None
+    ) -> dict[str, Any]:
+        disabled = os.getenv("DANDI_CACHE", os.getenv("FSCACHER_CACHE")) == "ignore"
+        local = path.filepath if isinstance(path, LocalReadableFile) else path
+        if disabled or not isinstance(local, (str, Path)) or not os.path.islink(local):
+            return read(path, digest)
+        link = Path(local).absolute()
+        state = None
+        try:
+            key = _annex_key(link)
+            state = _file_state(link.resolve()) if key else None
+        except Exception as exc:
+            lgr.debug("Cannot inspect annex recording %s: %s", link, exc)
+            key = None
+        result: dict[str, Any] = read(path, digest)
+        if key and state and "bids_version" not in result:
+            ids = {
+                k: v
+                for k in NWB_ID_FIELDS
+                if isinstance(v := result.get(k), str) and v.strip()
+            }
+            try:
+                if ids.get("subject_id"):
+                    _annex_ids(link, key, ids=ids, state=state)
+            except Exception as exc:
+                lgr.debug("Cannot cache annex identifiers for %s: %s", link, exc)
+        return result
+
+    return wrapped
+
+
+@_cache_nwb_metadata
 def get_metadata(
     path: str | Path | Readable, digest: Digest | None = None
 ) -> dict[str, Any]:
@@ -43,6 +252,14 @@ def get_metadata(
     -------
     dict
     """
+
+    seed = _seed.get()
+    if seed is not None and path == seed[0] and digest is None:
+        target, state, original = seed
+        if _file_state(target) != state:
+            raise RuntimeError("Organized file changed before caching")
+        # organize() adds the source path to the metadata it received.
+        return {k: v for k, v in original.items() if k != "path"}
 
     # when we run in parallel, these annoying warnings appear
     ignore_benign_pynwb_warnings()

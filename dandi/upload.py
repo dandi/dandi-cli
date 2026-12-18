@@ -15,6 +15,7 @@ from collections import defaultdict
 from collections.abc import Iterator, Sequence
 from contextlib import ExitStack
 from enum import StrEnum
+from functools import cache
 import io
 import os.path
 from pathlib import Path, PurePosixPath
@@ -26,14 +27,15 @@ from unittest.mock import patch
 
 import click
 from packaging.version import Version
+from ruamel.yaml.error import YAMLError
 
 from . import __version__, lgr
 from .consts import (
+    DANDISET_ID_REGEX,
     DOWNLOAD_SUFFIX,
     DRAFT,
     DandiInstance,
     SyncMode,
-    dandiset_identifier_regex,
     dandiset_metadata_file,
 )
 from .dandiapi import DandiAPIClient, RemoteAsset
@@ -45,11 +47,16 @@ from .files import (
     GenericAsset,
     LocalAsset,
     LocalDirectoryAsset,
+    LocalZarrEntry,
+    NWBAsset,
     ZarrAsset,
 )
 from .misctypes import Digest
 from .support import pyout as pyouts
+from .support.identity import IdentityRules
+from .support.inventory import project_evidence
 from .support.pyout import naturalsize
+from .support.upload import check_upload_inventory
 from .utils import ensure_datetime, path_is_subpath, pluralize
 from .validate._io import write_validation_jsonl
 from .validate._types import Severity
@@ -90,13 +97,17 @@ def _partition_upload_assets(
     return selected, sorted(collapsed)
 
 
-def _check_dandidownload_paths(dfile: DandiFile) -> None:
-    """
-    Check if an asset contains .dandidownload paths and raise UploadError if found.
+def _check_zarr_directory(entry: LocalZarrEntry) -> None:
+    """A Zarr store is one asset. Omitting a subtree would change the store."""
+    if project_evidence(entry.filepath) is not None:
+        raise UploadValidationError(
+            f"Zarr store {entry.zarr_basepath} contains a nested Dandiset at "
+            f"{entry.filepath}. Move the project outside the store before uploading."
+        )
 
-    .dandidownload paths indicate incomplete or interrupted downloads and should not
-    be uploaded as they represent "garbage" data in the file structure.
-    """
+
+def _check_upload_paths(dfile: DandiFile) -> None:
+    """Reject interrupted downloads and projects embedded in directory assets."""
     # Check the main file path
     if DOWNLOAD_SUFFIX in str(dfile.filepath):
         raise UploadError(
@@ -106,7 +117,7 @@ def _check_dandidownload_paths(dfile: DandiFile) -> None:
 
     # For Zarr assets, check all internal paths
     if isinstance(dfile, ZarrAsset):
-        for entry in dfile.iterfiles():
+        for entry in dfile.iterfiles(check_directory=_check_zarr_directory):
             if DOWNLOAD_SUFFIX in str(entry):
                 raise UploadError(
                     f"Zarr asset contains {DOWNLOAD_SUFFIX} path which indicates "
@@ -138,6 +149,119 @@ class ZarrMode(StrEnum):
     PATCH = "patch"
 
 
+def _registered_dandiset(root: Path) -> tuple[Dandiset, str]:
+    """Require a single destination in the project's own metadata."""
+    metadata_file = root / dandiset_metadata_file
+    try:
+        dandiset = Dandiset(root)
+    except (ValueError, OSError, YAMLError) as exc:
+        raise UploadValidationError(
+            f"Cannot read {metadata_file}. Register this project or restore "
+            "its own dandiset.yaml before uploading."
+        ) from exc
+    md = dandiset.metadata
+    if not isinstance(md, dict) or not isinstance(md.get("dandiset", {}), dict):
+        raise UploadValidationError(f"Invalid Dandiset metadata in {metadata_file}.")
+
+    # Older metadata can retain a nested identifier after an update. Do not
+    # silently prefer it over a different top-level identifier.
+    identifiers = set()
+    prefixes = set()
+    for record in (md, md.get("dandiset", {})):
+        if "identifier" in record:
+            raw = record["identifier"]
+            match = isinstance(raw, str) and re.fullmatch(
+                rf"(?:([^:\s]+):)?({DANDISET_ID_REGEX})", raw
+            )
+            if not match:
+                raise UploadValidationError(f"Invalid identifier in {metadata_file}.")
+            prefix, number = match.groups()
+            if prefix:
+                prefixes.add(prefix)
+            identifiers.add(number)
+    if not identifiers:
+        raise UploadValidationError(
+            f"No identifier in {metadata_file}. Register this project or "
+            "restore its own dandiset.yaml before uploading."
+        )
+    if len(identifiers) != 1 or len(prefixes) > 1:
+        raise UploadValidationError(
+            f"Conflicting Dandiset identifiers in {metadata_file}. "
+            "Check the registration and restore the correct identifier."
+        )
+    return dandiset, identifiers.pop()
+
+
+def _upload_destination(
+    paths: Sequence[str | Path] | None,
+) -> tuple[Dandiset, str, list[Path]]:
+    """Resolve every input before collapsing overlapping paths or authenticating."""
+
+    @cache
+    def owner(directory: Path) -> Path:
+        try:
+            if directory.is_symlink():
+                raise UploadValidationError(
+                    f"Cannot select an upload through the directory link {directory}. "
+                    "Select the destination directory directly."
+                )
+            if project_evidence(directory) is not None:
+                return directory
+        except FileNotFoundError:
+            # A user may name a missing directory to sync deleted files.
+            pass
+        except OSError as exc:
+            raise UploadValidationError(
+                f"Cannot determine which Dandiset contains {directory} ({exc})."
+            ) from exc
+        if directory.parent == directory:
+            raise UploadValidationError(
+                f"Found no {dandiset_metadata_file} for the upload. "
+                "Select paths within a registered Dandiset."
+            )
+        return owner(directory.parent)
+
+    resolve = cache(Path.resolve)
+    selected = []
+    roots = set()
+    for item in paths or [Path.cwd()]:
+        path = Path(item).absolute()
+        # Check directory links before resolution can redirect the upload.
+        # Preserve the leaf of a git-annex link as the logical asset path.
+        directory = path if path.is_dir() else path.parent
+        root = resolve(owner(directory))
+        resolved = resolve(directory)
+        if resolved != directory and owner(resolved) != root:
+            raise UploadValidationError(
+                f"Cannot determine which Dandiset contains {path}. "
+                "Select a path directly within one Dandiset."
+            )
+        roots.add(root)
+        selected.append(resolved if directory == path else resolved / path.name)
+    if len(roots) != 1:
+        names = ", ".join(map(str, sorted(roots)))
+        raise UploadValidationError(
+            f"Selected paths belong to different Dandisets ({names}). "
+            "Upload each Dandiset separately."
+        )
+    (root,) = roots
+    metadata_file = root / dandiset_metadata_file
+    if metadata_file.is_symlink():
+        try:
+            target = metadata_file.resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            raise UploadValidationError(
+                f"Cannot follow {metadata_file}. Restore the project's own dandiset.yaml."
+            ) from exc
+        if not target.is_relative_to(root) or owner(target.parent) != root:
+            raise UploadValidationError(
+                f"{metadata_file} links outside this project. "
+                "Restore its own registration metadata before uploading."
+            )
+    dandiset, identifier = _registered_dandiset(root)
+    return dandiset, identifier, selected if paths else [root]
+
+
 def upload(
     paths: Sequence[str | Path] | None = None,
     existing: UploadExisting = UploadExisting.REFRESH,
@@ -151,17 +275,36 @@ def upload(
     sync: bool | SyncMode | None = False,
     zarr_mode: ZarrMode = ZarrMode.FULL,
     validation_log_path: str | Path | None = None,
+    identity_checks: IdentityRules = (),
 ) -> None:
-    if paths:
-        paths = [Path(p).absolute() for p in paths]
-        dandiset = Dandiset.find(os.path.commonpath(paths))
-    else:
-        dandiset = Dandiset.find(None)
-    if dandiset is None:
-        raise RuntimeError(
-            f"Found no {dandiset_metadata_file} anywhere in common ancestor of"
-            " paths.  Use 'dandi download' or 'organize' first."
-        )
+    dandiset, ds_identifier, paths = _upload_destination(paths)
+    roots = {PurePosixPath(p.relative_to(dandiset.path)) for p in paths}
+    nested: set[PurePosixPath] = set()
+
+    def exclude_project(directory: Path) -> bool:
+        relative = PurePosixPath(directory.relative_to(dandiset.path))
+        try:
+            if project_evidence(directory) is None:
+                return False
+        except OSError as exc:
+            raise UploadValidationError(
+                f"Cannot check {directory} for a nested Dandiset ({exc})."
+            ) from exc
+        nested.add(relative)
+        if any(p in roots for p in relative.parents):
+            lgr.warning(
+                "Skipping nested Dandiset %s for upload and sync. "
+                "Upload it separately after registration.",
+                directory,
+            )
+        return True
+
+    # Keep the full AssetView alive for BIDS dataset descriptions. Exclude
+    # nested projects before their files can become assets of this Dandiset.
+    assets = dandiset.assets(allow_all=True, exclude_directory=exclude_project)
+    selected, omitted_paths = _partition_upload_assets(
+        assets, list(roots), allow_any_path
+    )
 
     with ExitStack() as stack:
         # We need to use the client as a context manager in order to ensure the
@@ -257,31 +400,28 @@ def upload(
 
             stack.enter_context(patch("requests.models.super_len", new_super_len))
 
-        ds_identifier = dandiset.identifier
         remote_dandiset = client.get_dandiset(ds_identifier, DRAFT)
-
-        if not re.match(dandiset_identifier_regex, str(ds_identifier)):
-            raise ValueError(
-                f"Dandiset identifier {ds_identifier} does not follow expected "
-                f"convention {dandiset_identifier_regex!r}."
-            )
 
         # Avoid heavy import by importing within function:
         from .pynwb_utils import ignore_benign_pynwb_warnings
 
         ignore_benign_pynwb_warnings()  # so validate doesn't whine
 
-        if not paths:
-            paths = [dandiset.path]
+        # Check all selected subject folders before even the Dandiset metadata
+        # can be written. Reuse exact matches and digests in the workers.
+        prior_digests: dict[str, Digest] = {}
 
-        # DO NOT FACTOR OUT THIS VARIABLE!  It stores any
-        # BIDSDatasetDescriptionAsset instances for the Dandiset, which need to
-        # remain alive until we're done working with all BIDS assets.
-        assets = dandiset.assets(allow_all=True)
-        selected, omitted_paths = _partition_upload_assets(
-            assets,
-            [PurePosixPath(Path(p).relative_to(dandiset.path)) for p in paths],
-            allow_any_path,
+        def will_replace(asset: NWBAsset, prior: RemoteAsset) -> bool:
+            if existing in (UploadExisting.SKIP, UploadExisting.ERROR):
+                return False
+            if existing is UploadExisting.FORCE:
+                return True
+            etag = prior_digests[asset.path] = asset.get_digest()
+            replace, _ = check_replace_asset(asset, prior, existing, etag)
+            return replace
+
+        checked = check_upload_inventory(
+            remote_dandiset, selected, identity_checks, will_replace
         )
 
         dandi_files: list[DandiFile] = []
@@ -332,8 +472,7 @@ def upload(
                         # without limiting [:50] it might cause some pyout indigestion
                         raise UploadError(str(exc)[:50])
 
-                # Check for .dandidownload paths that indicate incomplete downloads
-                _check_dandidownload_paths(dfile)
+                _check_upload_paths(dfile)
 
                 #
                 # Validate first, so we do not bother server at all if not kosher
@@ -407,19 +546,23 @@ def upload(
                 else:
                     yield {"status": "digesting"}
                     try:
-                        file_etag = dfile.get_digest()
+                        if dfile.path in checked:
+                            checked[dfile.path].verify(dfile.filepath)
+                        file_etag = prior_digests.get(dfile.path) or dfile.get_digest()
                     except Exception as exc:
                         raise UploadError(
                             f"Failed to compute digest: {exc}. "
                             "Verify the file is readable and not corrupted."
                         )
 
-                try:
-                    extant = remote_dandiset.get_asset_by_path(dfile.path)
-                except NotFoundError:
-                    extant = None
+                if dfile.path in checked:
+                    extant = checked[dfile.path].prior
                 else:
-                    assert extant is not None
+                    try:
+                        extant = remote_dandiset.get_asset_by_path(dfile.path)
+                    except NotFoundError:
+                        extant = None
+                if extant is not None:
                     replace, out = check_replace_asset(
                         local_asset=dfile,
                         remote_asset=extant,
@@ -464,6 +607,8 @@ def upload(
                 upload_kwargs: dict = {}
                 if isinstance(dfile, ZarrAsset):
                     upload_kwargs["zarr_mode"] = zarr_mode
+                if dfile.path in checked:
+                    checked[dfile.path].verify(dfile.filepath)
                 for r in dfile.iter_upload(
                     remote_dandiset,
                     metadata,
@@ -594,6 +739,20 @@ def upload(
             raise upload_err
 
         if sync:
+
+            @cache
+            def protected(directory: PurePosixPath) -> bool:
+                # Discovery skips hidden folders and directory links. Check
+                # deletion candidates there too, before following any links.
+                if directory == PurePosixPath("."):
+                    return False
+                if directory in nested or protected(directory.parent):
+                    return True
+                local = dandiset.path_obj / directory
+                return local.is_symlink() or (
+                    local.is_dir() and project_evidence(local) is not None
+                )
+
             # Normalize legacy bool True to SyncMode.ASK
             if sync is True:
                 sync = SyncMode.ASK
@@ -604,9 +763,16 @@ def upload(
             path_prefix = os.path.commonprefix(relpaths)
             to_delete = []
             for asset in remote_dandiset.get_assets_with_path_prefix(path_prefix):
-                if any(
-                    p == "" or path_is_subpath(asset.path, p) for p in relpaths
-                ) and not os.path.lexists(Path(dandiset.path, asset.path)):
+                if not any(p == "" or path_is_subpath(asset.path, p) for p in relpaths):
+                    continue
+                remote_path = PurePosixPath(asset.path)
+                if remote_path.is_absolute() or ".." in remote_path.parts:
+                    raise UploadValidationError(
+                        f"Invalid draft asset path {asset.path!r}."
+                    )
+                if remote_path in nested or protected(remote_path.parent):
+                    continue
+                if not os.path.lexists(dandiset.path_obj / remote_path):
                     to_delete.append(asset)
             if to_delete and (
                 sync is SyncMode.DO

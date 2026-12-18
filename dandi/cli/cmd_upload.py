@@ -12,6 +12,12 @@ from .base import (
 )
 from ..consts import SyncMode
 from ..exceptions import UploadValidationError
+from ..support.identity import (
+    IDENTITY_ACTIONS,
+    IDENTITY_CONTEXTS,
+    IDENTITY_FINDINGS,
+    IdentityRules,
+)
 from ..upload import UploadExisting, UploadValidation, ZarrMode
 
 
@@ -52,8 +58,9 @@ from ..upload import UploadExisting, UploadValidation, ZarrMode
     help="Controls validation requirements before upload. (Setting this option to a "
     "value other than 'require' is highly discouraged.) "
     "'require' - data must pass validation before upload; "
-    "'skip' - no validation is performed on data before upload; "
-    "'ignore' - data is validated but upload proceeds regardless of validation results.",
+    "'skip' - skip file validation before upload; "
+    "'ignore' - upload regardless of file validation results. "
+    "Draft identity checks are independent of this setting.",
     type=EnumChoice(UploadValidation),
     default="require",
     show_default=True,
@@ -67,6 +74,21 @@ from ..upload import UploadExisting, UploadValidation, ZarrMode
         "'patch' uploads/updates without deleting remote files."
     ),
     show_default=True,
+)
+@click.option(
+    "--identity-check",
+    "identity_checks",
+    metavar="CONTEXT FINDING ACTION",
+    multiple=True,
+    type=(
+        click.Choice(IDENTITY_CONTEXTS),
+        click.Choice(IDENTITY_FINDINGS),
+        click.Choice(IDENTITY_ACTIONS),
+    ),
+    help="Check organized NWB additions against the current draft before uploading. "
+    "Choose error (default) or warn for conflict, unverified ID (unverified), "
+    "or missing paths (inventory). Use archive for the target draft, plain or "
+    "ambiguous for incoming labels. Repeat as needed. Warnings permit upload.",
 )
 @click.argument("paths", nargs=-1)  # , type=click.Path(exists=True, dir_okay=False))
 # &
@@ -96,6 +118,7 @@ def upload(
     existing: UploadExisting,
     validation: UploadValidation,
     zarr_mode: ZarrMode,
+    identity_checks: IdentityRules,
     # Development options should come as kwargs
     allow_any_path: bool = False,
     upload_dandiset_metadata: bool = False,
@@ -104,10 +127,10 @@ def upload(
     """
     Upload Dandiset files to DANDI Archive.
 
-    The target Dandiset to upload to must already be registered in the archive,
-    and a `dandiset.yaml` file must exist in the common ancestor of the given
-    paths (or the current directory, if no paths are specified) or a parent
-    directory thereof.
+    Select paths in one registered Dandiset. With no paths, upload the
+    Dandiset containing the current directory. Each project needs its own
+    dandiset.yaml with a registered identifier. Uploading a parent skips
+    nested projects, including when deleting remote files with --sync.
 
     Local Dandiset should pass validation.  For that, the assets should first
     be organized using the `dandi organize` command.
@@ -145,6 +168,7 @@ def upload(
             sync=SyncMode(sync) if sync is not None else None,
             zarr_mode=zarr_mode,
             validation_log_path=companion,
+            identity_checks=identity_checks,
         )
     except UploadValidationError as exc:
         raise click.ClickException(str(exc))
