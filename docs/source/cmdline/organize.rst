@@ -35,6 +35,25 @@ In addition, an "obj" key with a value corresponding to the crc32 checksum of
 "object_id" is added if the aforementioned keys and the list of modalities are
 not sufficient to disambiguate different files.
 
+Values become `BIDS labels
+<https://bids-specification.readthedocs.io/en/stable/common-principles.html#entities>`_:
+each character other than an ASCII letter, an ASCII digit, or ``+`` is replaced
+with ``+`` (e.g. ``subject_id=mouse_01`` gives :file:`sub-mouse+01`).  Older
+versions of ``dandi`` replaced some characters with ``-`` instead; if the
+Dandiset already contains files named that way for the same value (e.g.
+:file:`sub-mouse-01`), that name is reused.  Organizing fails if distinct
+subject IDs, or distinct session (tissue sample, slice, cell) IDs of a subject,
+would get the same label or labels differing only in case.  :ref:`dandi_validate`
+reports labels that are not BIDS labels (as a hint), and ``sub-``/``ses-``
+labels that do not correspond to the ``subject_id``/``session_id`` in the file
+(as a warning).
+
+A label like ``sub-A+B`` could come from ``A+B``, ``A_B`` or ``A-B``.
+To reuse a BIDS label containing ``+`` for a subject, session, tissue sample, slice or cell, include matching metadata for every local recording that uses it.
+If any of that evidence is missing or conflicts, organization stops before writing files.
+The check uses local paths and the supplied metadata.
+It cannot detect recordings missing from a partial checkout.
+
 You can visit https://dandiarchive.org for a growing collection of
 (re)organized dandisets.
 

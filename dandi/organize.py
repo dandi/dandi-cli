@@ -12,10 +12,11 @@ according to DANDI's file organization schema. Features include:
 from __future__ import annotations
 
 import binascii
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from copy import deepcopy
 from enum import StrEnum
+from functools import cache
 import os
 import os.path as op
 from pathlib import Path, PurePosixPath
@@ -160,8 +161,15 @@ def filter_invalid_metadata_rows(metadata_rows):
     return valid, invalid
 
 
+# Subject labels are global. Other entities belong to one subject.
+_LabelScope = tuple[str, str | None]
+_ExistingLabels = dict[_LabelScope, dict[str, set[Path]]]
+
+
 def create_unique_filenames_from_metadata(
-    metadata: list[dict], required_fields: Sequence[str] | None = None
+    metadata: list[dict],
+    required_fields: Sequence[str] | None = None,
+    existing_labels: _ExistingLabels | None = None,
 ) -> list[dict]:
     """Create unique filenames given metadata
 
@@ -171,12 +179,25 @@ def create_unique_filenames_from_metadata(
       List of metadata records
     required_fields: sequence of str, optional
       Names from `dandi_layout_fields` to consider `"required_if_not_empty"`
+    existing_labels: dict, optional
+      Labels already used in the names of files in the Dandiset, per entity, as
+      returned by `get_existing_labels`.  An existing label produced from the
+      same value by an older version of dandi-cli is used instead of a new one,
+      so that files of the same subject (session, ...) keep sharing it.
+      Reusing a subject label containing punctuation or spaces requires
+      matching input metadata for every local recording with that label.
 
     Returns
     -------
     list of dict
       Adjusted metadata. A copy, which might have removed some metadata fields
       Do not rely on it being the same
+
+    Raises
+    ------
+    OrganizeImpossibleError
+      If distinct values would get the same label or labels differing only in
+      case (see `_assign_labels`), or the file names are not unique
     """
     # need a deepcopy since we will be tuning fields, and there should be no
     # side effects to original metadata
@@ -212,15 +233,13 @@ def create_unique_filenames_from_metadata(
     if not all(m.get("session_id") for m in metadata):
         _populate_session_ids_from_time(metadata)
 
-    # And some initial sanitization
+    # Values of fields like subject_id become BIDS labels, also since those are
+    # used in dandi_path
+    _assign_labels(metadata, existing_labels or {})
+
     for r in metadata:
         # extract File name extension and place them into the records
         r["extension"] = op.splitext(r["path"])[1]
-        # since those might be used in dandi_path
-        for field in "subject_id", "session_id":
-            value = r.get(field, None)
-            if value:
-                r[field] = _sanitize_value(value, field)
 
         # _required_if_not_empty is used in addition to "type" required by
         # _assign_dandi_names.
@@ -462,8 +481,10 @@ def _assign_dandi_names(metadata):
                     continue
                 if isinstance(value, (list, tuple)):
                     value = "+".join(map(str, value))
-                # sanitize value to avoid undesired characters
-                value = _sanitize_value(value, field)
+                # sanitize value to avoid undesired characters, unless it is
+                # a label assigned by _assign_labels already
+                if field not in LABEL_FIELDS:
+                    value = _sanitize_value(value, field)
                 # Format _key-value according to the "schema"
                 formatted_value = field_format.format(value)
                 dandi_filename += formatted_value
@@ -480,16 +501,240 @@ def _get_unique_values(metadata, fields, filter_=False):
     return unique_values
 
 
-def _sanitize_value(value, field):
-    """Replace all "non-compliant" characters with -
+#: Fields of `dandi_layout_fields` whose values become BIDS labels in file
+#: names, and the entities they are used with
+LABEL_FIELDS = {
+    "subject_id": "sub",
+    "session_id": "ses",
+    "tissue_sample_id": "tis",
+    "slice_id": "slice",
+    "cell_id": "cell",
+    "description": "desc",
+    "probe_ids": "probe",
+}
 
-    Of particular importance is _ which we use, as in BIDS, to separate
-    _key-value entries
+#: Label fields for which distinct values must not end up with the same label
+#: (or with labels differing only in case); see `_assign_labels`
+_COLLISION_CHECKED_FIELDS = (
+    "subject_id",
+    "session_id",
+    "tissue_sample_id",
+    "slice_id",
+    "cell_id",
+)
+
+
+def _sanitize_label(value: str) -> str:
+    """Make `value` a BIDS label
+
+    Every character other than an ASCII letter, an ASCII digit or ``+``
+    (allowed in labels since BIDS 1.11.0) is replaced with ``+``, one character
+    at a time, so e.g. ``"-0.4V"`` and ``"0.4V"`` stay distinct.  Of particular
+    importance are ``_`` and ``-``, which separate entities and keys from
+    labels in BIDS file names.
+
+    This is the same as ``dandischema.utils.sanitize_label``.
     """
-    value = re.sub(r"[_*\\/<>:|\"'?%@;,\s]", "-", value)
-    if field != "extension":
-        value = value.replace(".", "-")
-    return value
+    return re.sub(r"[^0-9a-zA-Z+]", "+", value)
+
+
+def _sanitize_value(value: str, field: str) -> str:
+    """Sanitize the value of a field of `dandi_layout_fields` for a file name
+
+    The value becomes a BIDS label (see `_sanitize_label`), except that ``.``
+    is kept in the ``"extension"``.
+    """
+    if field == "extension":
+        return re.sub(r"[^0-9a-zA-Z+.]", "+", value)
+    return _sanitize_label(value)
+
+
+def _legacy_sanitize_label(value: str) -> str:
+    """Sanitize a label the way dandi-cli did before it used BIDS labels
+
+    Some characters were replaced with ``-``, which BIDS does not allow in
+    labels.  Used only to recognize labels in the names of files organized by
+    such versions; see `get_existing_labels`.
+    """
+    return re.sub(r"[_*\\/<>:|\"'?%@;,\s]", "-", value).replace(".", "-")
+
+
+def get_existing_labels(dandiset_path: AnyPath) -> _ExistingLabels:
+    """Collect the labels used in the names of organized files in a Dandiset
+
+    Parameters
+    ----------
+    dandiset_path: str or Path
+      The root of the Dandiset
+
+    Returns
+    -------
+    dict
+      Local recording paths by entity, subject and label. The subject key is
+      ``None`` for subject labels themselves.
+    """
+    labels: _ExistingLabels = defaultdict(dict)
+    root = Path(dandiset_path)
+    if not root.is_dir():
+        return labels
+    for subdir in root.glob("sub-*"):
+        if not subdir.is_dir():
+            continue
+        subject = subdir.name[len("sub-") :]
+        recordings = labels["sub", None].setdefault(subject, set())
+        for f in subdir.glob("*.nwb"):
+            recordings.add(f.absolute())
+            for entity, label in _get_entities(f.name).items():
+                key = (entity, None if entity == "sub" else subject)
+                labels[key].setdefault(label, set()).add(f.absolute())
+    return labels
+
+
+def _get_entities(filename: str) -> dict[str, str]:
+    """Return the labels of the entities (``<entity>-<label>``) in a file name
+
+    Only the first occurrence of each entity is considered.
+    """
+    entities: dict[str, str] = {}
+    for part in filename.split(".")[0].split("_"):
+        if m := re.fullmatch(r"([a-z]+)-(.+)", part):
+            entities.setdefault(m[1], m[2])
+    return entities
+
+
+def _assign_labels(metadata: list[dict], existing_labels: _ExistingLabels) -> None:
+    """Replace the values of the `LABEL_FIELDS` in the records with BIDS labels
+
+    A value gets the label made by `_sanitize_label`, unless an older version
+    of dandi-cli produced a different label from it which is listed in
+    `existing_labels` (as returned by `get_existing_labels`): then that label
+    is used, so that new files of a subject (session, ...) go along with its
+    files already in the Dandiset.
+
+    Raises
+    ------
+    OrganizeImpossibleError
+      If distinct values of one of the `_COLLISION_CHECKED_FIELDS` would get
+      the same label, or labels differing only in case (which BIDS forbids,
+      and which collide on case-insensitive file systems).  Subject labels must
+      be unique within the Dandiset, other labels within a subject.
+    """
+    existing_by_key: dict[_LabelScope, dict[str, set[str]]] = {}
+    for key, recordings in existing_labels.items():
+        existing_by_key[key] = defaultdict(set)
+        for e in recordings:
+            existing_by_key[key][_sanitize_label(e)].add(e)
+
+    # Both the older "-" substitution and the new "+" substitution lose
+    # information. Compare original IDs before replacing them with labels.
+    by_path = (
+        {Path(r["path"]).absolute(): r.copy() for r in metadata}
+        if existing_labels
+        else {}
+    )
+
+    @cache
+    def choose(value: str, field: str, key: _LabelScope) -> str:
+        entity, subject = key
+        label = _sanitize_label(value)
+        existing = existing_labels.get(key, {})
+        legacy = _legacy_sanitize_label(value)
+        if label in existing:
+            chosen = label
+        elif legacy in existing:
+            chosen = legacy
+        elif matching := existing_by_key.get(key, {}).get(label, set()):
+            # Earlier releases kept commas and spaces. Other punctuation
+            # can distinguish two identifiers with the same BIDS spelling.
+            aliases = [e for e in matching if _legacy_sanitize_label(e) == legacy]
+            if len(aliases) == 1:
+                (chosen,) = aliases
+            elif field in _COLLISION_CHECKED_FIELDS:
+                where = f" for subject {subject}" if subject else ""
+                raise OrganizeImpossibleError(
+                    f"Cannot match {field} {value!r}{where} to existing labels "
+                    f"{sorted(matching)!r}. Check the original identifiers "
+                    "before organizing these recordings."
+                )
+            else:
+                return label
+        else:
+            return label
+        # Older labels can contain hyphens, commas or spaces. A match after
+        # substitution alone cannot establish which subject owns the folder.
+        if chosen == label:
+            needs_evidence = "+" in label and field in _COLLISION_CHECKED_FIELDS
+        else:
+            needs_evidence = field == "subject_id"
+        if needs_evidence:
+            paths = existing[chosen]
+            if not paths or any(
+                by_path.get(path, {}).get(field) != value for path in paths
+            ):
+                raise OrganizeImpossibleError(
+                    f"Cannot verify {field} {value!r} for {entity}-{chosen}. "
+                    "Include metadata for all existing recordings using this label "
+                    "or choose a distinct identifier."
+                )
+        if chosen == label:
+            return label
+        lgr.debug(
+            "Using existing label %s-%s for %r instead of %s",
+            entity,
+            chosen,
+            value,
+            label,
+        )
+        return chosen
+
+    # (field, subject label or None) -> label -> values
+    used: dict[tuple[str, str | None], dict[str, set[str]]] = defaultdict(
+        lambda: defaultdict(set)
+    )
+    for r in metadata:
+        # subject_id is the first one, so it is a label already when used below
+        for field, entity in LABEL_FIELDS.items():
+            value = r.get(field, None)
+            if is_undefined(value):
+                continue
+            scope = None if field == "subject_id" else r.get("subject_id")
+            key = (entity, scope)
+            if isinstance(value, (list, tuple)):
+                r[field] = [choose(str(v), field, key) for v in value]
+            else:
+                r[field] = choose(str(value), field, key)
+                if field in _COLLISION_CHECKED_FIELDS:
+                    used[(field, scope)][r[field]].add(str(value))
+
+    problems = []
+    for (field, subject), by_label in used.items():
+        where = f" (subject {subject})" if subject is not None else ""
+        for label, values in by_label.items():
+            if len(values) > 1:
+                problems.append(
+                    f"{field}{where}: {', '.join(map(repr, sorted(values)))}"
+                    f" would all get label {label!r}"
+                )
+        by_lower: dict[str, set[str]] = defaultdict(set)
+        for label in by_label:
+            by_lower[label.lower()].add(label)
+        for label in existing_labels.get((LABEL_FIELDS[field], subject), {}):
+            if label.lower() in by_lower:
+                by_lower[label.lower()].add(label)
+        for labels in by_lower.values():
+            if len(labels) > 1:
+                problems.append(
+                    f"{field}{where}: labels {', '.join(map(repr, sorted(labels)))}"
+                    " differ only in case"
+                )
+    if problems:
+        raise OrganizeImpossibleError(
+            "Distinct values would not be distinguishable in file names:\n  "
+            + "\n  ".join(problems)
+            + "\nPlease make these identifiers in your .nwb files distinct "
+            "after replacing each character other than an ASCII letter, digit, "
+            "or '+' with '+', and regardless of case."
+        )
 
 
 def _populate_modalities(metadata):
@@ -980,7 +1225,9 @@ def organize(
         files_mode = detect_link_type(link_test_file, dandiset_path)
 
     metadata = create_unique_filenames_from_metadata(
-        metadata, required_fields=required_fields
+        metadata,
+        required_fields=required_fields,
+        existing_labels=get_existing_labels(dandiset_path),
     )
 
     # update metadata with external_file information:
@@ -1159,6 +1406,10 @@ ORGANIZED_FILENAME_REGEX = (
 )
 ORGANIZED_FOLDER_REGEX = rf"sub-{LABELREGEX}"
 
+#: Regular expression for a BIDS label: since BIDS 1.11.0 it may contain "+"
+#: (see `_sanitize_label`)
+BIDS_LABEL_REGEX = r"[0-9a-zA-Z+]+"
+
 
 def validate_organized_path(
     asset_path: str, filepath: Path, dandiset_path: Path
@@ -1219,6 +1470,78 @@ def validate_organized_path(
                     scope=Scope.FILE,
                     path=filepath,
                     message="Filename subject does not match folder name subject",
+                    dandiset_path=dandiset_path,
+                )
+            )
+    if not errors and (
+        non_bids := [
+            f"{entity}-{label}"
+            for entity, label in _get_entities(path.name).items()
+            if not re.fullmatch(BIDS_LABEL_REGEX, label)
+        ]
+    ):
+        errors.append(
+            ValidationResult(
+                id="DANDI.NON_BIDS_LABEL",
+                origin=ORIGIN_VALIDATION_DANDI_LAYOUT,
+                severity=Severity.HINT,
+                scope=Scope.FILE,
+                path=filepath,
+                message=(
+                    f"Not BIDS labels: {', '.join(non_bids)}.  BIDS labels consist"
+                    " of ASCII letters, digits and '+' only, as `dandi organize`"
+                    " now produces them"
+                ),
+                path_regex=BIDS_LABEL_REGEX,
+                dandiset_path=dandiset_path,
+            )
+        )
+    return errors
+
+
+def validate_organized_path_metadata(
+    asset_path: str, metadata: dict, filepath: Path, dandiset_path: Path
+) -> list[ValidationResult]:
+    """Check that the labels in the name of an organized NWB file match its metadata
+
+    The ``sub-`` and ``ses-`` labels in the file name must correspond to the
+    ``subject_id`` and ``session_id`` in the file, i.e., become the same BIDS
+    label (see `_sanitize_label`), so labels made by older versions of
+    ``dandi organize`` match too.
+
+    :param str asset_path:
+        The forward-slash-separated path to the asset within its local Dandiset
+    :param dict metadata:
+        The metadata of the NWB file, as returned by
+        `dandi.metadata.nwb.get_metadata`
+    :param pathlib.Path filepath:
+        The actual filesystem path of the asset
+    :param pathlib.Path dandiset_path:
+        The path to the root of the Dandiset
+    """
+    path = PurePosixPath(asset_path)
+    if path.suffix != ".nwb":
+        return []
+    entities = _get_entities(path.name)
+    errors = []
+    for field, entity in (("subject_id", "sub"), ("session_id", "ses")):
+        value = metadata.get(field)
+        label = entities.get(entity)
+        if is_undefined(value) or label is None:
+            continue
+        if _sanitize_label(label) != (expected := _sanitize_label(str(value))):
+            errors.append(
+                ValidationResult(
+                    id=f"DANDI.METADATA_MISMATCH_{field.upper()}",
+                    origin=ORIGIN_VALIDATION_DANDI_LAYOUT,
+                    severity=Severity.WARNING,
+                    scope=Scope.FILE,
+                    path=filepath,
+                    message=(
+                        f"File name has {entity}-{label}, but {field} in the file"
+                        f" is {value!r} (which `dandi organize` would name"
+                        f" {entity}-{expected})"
+                    ),
                     dandiset_path=dandiset_path,
                 )
             )

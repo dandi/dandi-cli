@@ -716,13 +716,32 @@ class NWBAsset(LocalFileAsset):
                     )
 
         # Avoid circular imports by importing within function:
-        from ..organize import validate_organized_path
+        from ..organize import validate_organized_path, validate_organized_path_metadata
 
         # Path-layout validation always runs (doesn't need content)
         if not self.is_bids and self.dandiset_path is not None:
-            errors.extend(
-                validate_organized_path(self.path, self.filepath, self.dandiset_path)
+            layout_errors = validate_organized_path(
+                self.path, self.filepath, self.dandiset_path
             )
+            errors.extend(layout_errors)
+            # Labels in the path vs. the file's metadata, if it can be read
+            if missing_file_content != MissingFileContent.only_non_data and not any(
+                e.severity is not None and e.severity >= Severity.ERROR
+                for e in layout_errors
+            ):
+                from ..pynwb_utils import get_nwb_identifiers
+
+                try:
+                    nwb_metadata = get_nwb_identifiers(self.filepath)
+                except Exception as exc:
+                    # problems reading the file are reported by other validators
+                    lgr.debug("Could not read metadata of %s: %s", self.filepath, exc)
+                else:
+                    errors.extend(
+                        validate_organized_path_metadata(
+                            self.path, nwb_metadata, self.filepath, self.dandiset_path
+                        )
+                    )
         return errors
 
 

@@ -4,9 +4,11 @@ import logging
 import os
 import os.path as op
 from pathlib import Path
+import shutil
 from typing import Any, NoReturn
 
 from click.testing import CliRunner
+import dandischema.utils
 from pynwb import NWBHDF5IO
 import pytest
 import ruamel.yaml
@@ -14,33 +16,248 @@ import ruamel.yaml
 from .xfail import mark_xfail_windows_python313_posixsubprocess
 from ..cli.cmd_organize import organize
 from ..consts import dandiset_metadata_file
+from ..exceptions import OrganizeImpossibleError
+from ..files import dandi_file
 from ..organize import (
     MAX_METADATA_ERRORS_SHOWN,
     CopyMode,
     FileOperationMode,
+    _legacy_sanitize_label,
+    _sanitize_label,
     _sanitize_value,
     create_dataset_yml_template,
     create_unique_filenames_from_metadata,
     detect_link_type,
     format_metadata_load_failures,
+    get_existing_labels,
     get_obj_id,
     populate_dataset_yml,
     validate_organized_path,
+    validate_organized_path_metadata,
 )
 from ..pynwb_utils import _get_image_series, copy_nwb_file, get_object_id
 from ..utils import find_files, list_paths, on_windows, yaml_load
+from ..validate._types import ORIGIN_VALIDATION_DANDI_LAYOUT, Severity
+
+dandischema_sanitize_label = getattr(dandischema.utils, "sanitize_label", None)
 
 
 def test_sanitize_value() -> None:
     # . is not sanitized in extension but elsewhere
-    assert _sanitize_value("_.ext", "extension") == "-.ext"
-    assert _sanitize_value("_.ext", "unrelated") == "--ext"
-    assert _sanitize_value("A;B", "unrelated") == "A-B"
+    assert _sanitize_value("_.ext", "extension") == "+.ext"
+    assert _sanitize_value("_.ext", "unrelated") == "++ext"
+    assert _sanitize_value("A;B", "unrelated") == "A+B"
     # no spaces or tabs please
-    assert _sanitize_value("A B\t C", "unrelated") == "A-B--C"
-    assert _sanitize_value("A;B,C", "unrelated") == "A-B-C"
-    assert _sanitize_value("A\\/B", "unrelated") == "A--B"
-    assert _sanitize_value("A\"'B", "unrelated") == "A--B"
+    assert _sanitize_value("A B\t C", "unrelated") == "A+B++C"
+    assert _sanitize_value("A;B,C", "unrelated") == "A+B+C"
+    assert _sanitize_value("A\\/B", "unrelated") == "A++B"
+    assert _sanitize_value("A\"'B", "unrelated") == "A++B"
+    # BIDS labels: only ASCII letters, digits and +, replaced one to one
+    assert _sanitize_value("fly-226", "subject_id") == "fly+226"
+    assert _sanitize_value("a+b", "subject_id") == "a+b"
+    assert _sanitize_value("-0.4V", "subject_id") == "+0+4V"
+    assert _sanitize_value("µm", "subject_id") == "+m"
+
+
+@pytest.mark.ai_generated
+@pytest.mark.skipif(
+    dandischema_sanitize_label is None,
+    reason="dandischema does not provide sanitize_label",
+)
+def test_sanitize_label_matches_dandischema() -> None:
+    assert dandischema_sanitize_label is not None
+    values = [
+        "".join(map(chr, range(32, 127))),
+        "nac (2)",
+        "Fig6_5xBi_0,83MHz_08",
+        "µm",
+    ]
+    for v in values:
+        assert _sanitize_label(v) == dandischema_sanitize_label(v)
+
+
+@pytest.mark.ai_generated
+def test_legacy_sanitize_label() -> None:
+    # as dandi-cli used to sanitize labels
+    assert _legacy_sanitize_label("fly_226") == "fly-226"
+    assert _legacy_sanitize_label("A B\t C") == "A-B--C"
+    assert _legacy_sanitize_label("5XFAD+_M1") == "5XFAD+-M1"
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "records,problem",
+    [
+        # distinct subjects (as in DANDI:001702) must not share a folder
+        (
+            [{"subject_id": "5XFAD+_M1"}, {"subject_id": "5XFAD-_M1"}],
+            "subject_id: '5XFAD+_M1', '5XFAD-_M1' would all get label '5XFAD++M1'",
+        ),
+        # BIDS forbids labels differing only in case
+        (
+            [{"subject_id": "S1"}, {"subject_id": "s1"}],
+            "subject_id: labels 'S1', 's1' differ only in case",
+        ),
+        (
+            [
+                {"subject_id": "1", "session_id": "a b"},
+                {"subject_id": "1", "session_id": "a_b"},
+            ],
+            "session_id (subject 1): 'a b', 'a_b' would all get label 'a+b'",
+        ),
+    ],
+)
+def test_label_collisions(records: list[dict], problem: str) -> None:
+    metadata = [dict(path=f"{i}.nwb", **r) for i, r in enumerate(records)]
+    with pytest.raises(OrganizeImpossibleError) as excinfo:
+        create_unique_filenames_from_metadata(metadata)
+    assert problem in str(excinfo.value)
+
+
+@pytest.mark.ai_generated
+def test_label_collisions_per_subject() -> None:
+    # the same session label for different subjects is fine
+    metadata = [
+        dict(path="1.nwb", subject_id="1", session_id="a b"),
+        dict(path="2.nwb", subject_id="2", session_id="a_b"),
+    ]
+    metadata_ = create_unique_filenames_from_metadata(
+        metadata, required_fields=["session_id"]
+    )
+    assert [m["dandi_path"] for m in metadata_] == [
+        op.join("sub-1", "sub-1_ses-a+b.nwb"),
+        op.join("sub-2", "sub-2_ses-a+b.nwb"),
+    ]
+
+
+@pytest.mark.ai_generated
+def test_existing_labels_reused(tmp_path: Path) -> None:
+    metadata = [
+        # legacy labels of the same values are already in the Dandiset
+        dict(path="1.nwb", subject_id="fly_226", session_id="day 1"),
+        dict(path="2.nwb", subject_id="5XFAD+_M1", session_id="1"),
+        dict(path="3.nwb", subject_id="5XFAD-_M1", session_id="1"),
+        # by a version which did not replace ","
+        dict(path="4.nwb", subject_id="Fig6_0,83MHz", session_id="1"),
+        # new subject
+        dict(path="5.nwb", subject_id="fly_227", session_id="day 1"),
+    ]
+    for row, subject in zip(
+        metadata, ("fly-226", "5XFAD+-M1", "5XFAD--M1", "Fig6-0,83MHz")
+    ):
+        folder = tmp_path / f"sub-{subject}"
+        folder.mkdir()
+        recording = folder / f"sub-{subject}_ses-day-1.nwb"
+        recording.touch()
+        row["path"] = str(recording)
+    existing = get_existing_labels(tmp_path)
+    paths = [
+        m["dandi_path"]
+        for m in create_unique_filenames_from_metadata(
+            metadata, existing_labels=existing
+        )
+    ]
+    assert paths == [
+        op.join("sub-fly-226", "sub-fly-226_ses-day-1.nwb"),
+        op.join("sub-5XFAD+-M1", "sub-5XFAD+-M1_ses-1.nwb"),
+        op.join("sub-5XFAD--M1", "sub-5XFAD--M1_ses-1.nwb"),
+        op.join("sub-Fig6-0,83MHz", "sub-Fig6-0,83MHz_ses-1.nwb"),
+        op.join("sub-fly+227", "sub-fly+227_ses-day+1.nwb"),
+    ]
+    # without them, BIDS labels are used
+    metadata_ = create_unique_filenames_from_metadata(
+        metadata[:1], required_fields=["session_id"]
+    )
+    assert [m["dandi_path"] for m in metadata_] == [
+        op.join("sub-fly+226", "sub-fly+226_ses-day+1.nwb")
+    ]
+
+
+@pytest.mark.ai_generated
+def test_get_existing_labels(tmp_path: Path) -> None:
+    assert get_existing_labels(tmp_path / "missing") == {}
+    (tmp_path / "sub-fly-226").mkdir()
+    (tmp_path / "sub-fly-226" / "sub-fly-226_ses-day-1_tis-a-b_ecephys.nwb").touch()
+    (tmp_path / "sub-fly-226" / "notes.txt").touch()
+    (tmp_path / "sub-empty").mkdir()
+    (tmp_path / "derivatives").mkdir()
+    paths = {tmp_path / "sub-fly-226" / "sub-fly-226_ses-day-1_tis-a-b_ecephys.nwb"}
+    assert get_existing_labels(tmp_path) == {
+        ("sub", None): {"fly-226": paths, "empty": set()},
+        ("ses", "fly-226"): {"day-1": paths},
+        ("tis", "fly-226"): {"a-b": paths},
+    }
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "existing, incoming",
+    [
+        ("S1", "s1"),
+        ("s1", "S1"),
+        ("A-B", "A+B"),
+        ("A+B", "A-B"),
+        ("A+B", "A+B"),
+        ("5XFAD+-M1", "5XFAD-_M1"),
+    ],
+)
+def test_incremental_subject_collision(
+    tmp_path: Path, existing: str, incoming: str
+) -> None:
+    folder = tmp_path / f"sub-{existing}"
+    folder.mkdir()
+    recording = folder / f"sub-{existing}_ses-1.nwb"
+    recording.touch()
+    with pytest.raises(OrganizeImpossibleError, match="subject_id"):
+        create_unique_filenames_from_metadata(
+            [dict(path="new.nwb", subject_id=incoming, session_id="2")],
+            existing_labels=get_existing_labels(tmp_path),
+        )
+    assert list(folder.iterdir()) == [recording]
+
+
+@pytest.mark.ai_generated
+def test_incremental_session_scope(tmp_path: Path) -> None:
+    folder = tmp_path / "sub-X"
+    folder.mkdir()
+    (folder / "sub-X_ses-Day1.nwb").touch()
+    labels = get_existing_labels(tmp_path)
+    for subject in ("X", "Y"):
+        metadata = [dict(path="new.nwb", subject_id=subject, session_id="day1")]
+        if subject == "X":
+            with pytest.raises(OrganizeImpossibleError, match="session_id"):
+                create_unique_filenames_from_metadata(metadata, existing_labels=labels)
+        else:
+            create_unique_filenames_from_metadata(metadata, existing_labels=labels)
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("label", ["A-B", "A+B"])
+def test_repeated_recordings_need_complete_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, label: str
+) -> None:
+    folder = tmp_path / f"sub-{label}"
+    folder.mkdir()
+    rows = []
+    for session in ("1", "2", "3"):
+        path = folder / f"sub-{label}_ses-{session}.nwb"
+        if session != "3":
+            path.touch()
+        rows.append(dict(path=str(path), subject_id="A_B", session_id=session))
+
+    def unexpected_open(*args: Any, **kwargs: Any) -> NoReturn:
+        pytest.fail("Label checks must not open recordings")
+
+    monkeypatch.setattr(Path, "open", unexpected_open)
+    monkeypatch.setattr("builtins.open", unexpected_open)
+    labels = get_existing_labels(tmp_path)
+    with pytest.raises(OrganizeImpossibleError, match="Cannot verify"):
+        create_unique_filenames_from_metadata(rows[1:], existing_labels=labels)
+    result = create_unique_filenames_from_metadata(rows, existing_labels=labels)
+    assert [Path(r["dandi_path"]).parent.name for r in result] == [f"sub-{label}"] * 3
+    rows[0]["subject_id"] = "A-B"
+    with pytest.raises(OrganizeImpossibleError, match="subject_id"):
+        create_unique_filenames_from_metadata(rows, existing_labels=labels)
 
 
 def test_populate_dataset_yml(tmp_path: Path) -> None:
@@ -516,6 +733,11 @@ def test_image_organize_common(
             ["DANDI.NON_DANDI_FILENAME", "DANDI.NON_DANDI_FOLDERNAME"],
         ),
         ("sub-RAT123/XCaMPgf_ANM471996_cell01.nwb", ["DANDI.NON_DANDI_FILENAME"]),
+        # BIDS labels, as produced by dandi organize now
+        ("sub-fly+226/sub-fly+226_ses-day+1_probe-1+2_ecephys.nwb", []),
+        # labels from older versions of dandi organize are valid, but not BIDS
+        ("sub-fly-226/sub-fly-226_ses-day-1_ecephys.nwb", ["DANDI.NON_BIDS_LABEL"]),
+        ("sub-Mouse 2054/sub-Mouse 2054.nwb", ["DANDI.NON_BIDS_LABEL"]),
     ],
 )
 def test_validate_organized_path(path: str, error_ids: list[str]) -> None:
@@ -523,9 +745,109 @@ def test_validate_organized_path(path: str, error_ids: list[str]) -> None:
     assert [e.id for e in errors] == error_ids
 
 
-@mark_xfail_windows_python313_posixsubprocess
-def test_organize_required_field(simple2_nwb: Path, tmp_path: Path) -> None:
+@pytest.mark.ai_generated
+def test_validate_organized_path_non_bids_label() -> None:
+    (error,) = validate_organized_path(
+        "sub-fly-226/sub-fly-226_ses-1_desc-a+b.nwb", Path("dummy"), Path("dummyset")
+    )
+    assert error.severity is Severity.HINT
+    assert error.message is not None
+    assert "Not BIDS labels: sub-fly-226." in error.message
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "path,metadata,error_ids",
+    [
+        # labels matching metadata, as made by this and older versions
+        (
+            "sub-fly+226/sub-fly+226_ses-1.nwb",
+            {"subject_id": "fly_226", "session_id": "1"},
+            [],
+        ),
+        (
+            "sub-fly-226/sub-fly-226_ses-1.nwb",
+            {"subject_id": "fly_226", "session_id": "1"},
+            [],
+        ),
+        ("sub-Mouse 2054/sub-Mouse 2054.nwb", {"subject_id": "Mouse 2054"}, []),
+        # a label is not compared if absent from the name or the metadata
+        ("sub-1/sub-1.nwb", {"subject_id": "1", "session_id": "x"}, []),
+        ("sub-1/sub-1_ses-x.nwb", {"subject_id": "1"}, []),
+        ("sub-1/sub-1.json", {"subject_id": "2"}, []),
+        # mismatches, as in DANDI:001869 and DANDI:001677
+        (
+            "sub-fly-226/sub-fly-226_ses-1.nwb",
+            {"subject_id": "fly_0", "session_id": "1"},
+            ["DANDI.METADATA_MISMATCH_SUBJECT_ID"],
+        ),
+        (
+            "sub-R2302/sub-R2302_ses-2.nwb",
+            {"subject_id": "R23-02", "session_id": "1"},
+            [
+                "DANDI.METADATA_MISMATCH_SUBJECT_ID",
+                "DANDI.METADATA_MISMATCH_SESSION_ID",
+            ],
+        ),
+        # labels must not differ in case either
+        (
+            "sub-l691/sub-l691.nwb",
+            {"subject_id": "L691"},
+            ["DANDI.METADATA_MISMATCH_SUBJECT_ID"],
+        ),
+    ],
+)
+def test_validate_organized_path_metadata(
+    path: str, metadata: dict, error_ids: list[str]
+) -> None:
+    errors = validate_organized_path_metadata(
+        path, metadata, Path("dummy"), Path("dummyset")
+    )
+    assert [e.id for e in errors] == error_ids
+    assert all(e.severity is Severity.WARNING for e in errors)
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "path,error_ids",
+    [
+        ("sub-mouse001/sub-mouse001_ses-session+id1.nwb", []),
+        ("sub-mouse001/sub-mouse001_ses-session-id1.nwb", ["DANDI.NON_BIDS_LABEL"]),
+        ("sub-mouse002/sub-mouse002.nwb", ["DANDI.METADATA_MISMATCH_SUBJECT_ID"]),
+        (
+            "sub-mouse001/sub-mouse001_ses-other.nwb",
+            ["DANDI.METADATA_MISMATCH_SESSION_ID"],
+        ),
+    ],
+)
+def test_nwb_asset_layout_validation(
+    simple2_nwb: Path, tmp_path: Path, path: str, error_ids: list[str]
+) -> None:
+    # simple2_nwb has subject_id "mouse001" and session_id "session_id1"
     (tmp_path / dandiset_metadata_file).write_text("{}\n")
+    target = tmp_path / path
+    target.parent.mkdir()
+    shutil.copy(simple2_nwb, target)
+    errors = dandi_file(target, tmp_path).get_validation_errors()
+    assert [
+        e.id for e in errors if e.origin == ORIGIN_VALIDATION_DANDI_LAYOUT
+    ] == error_ids
+
+
+@pytest.mark.ai_generated
+@mark_xfail_windows_python313_posixsubprocess
+@pytest.mark.parametrize(
+    "existing, expected_session", [(False, "session+id1"), (True, "session-id1")]
+)
+def test_organize_required_field(
+    simple2_nwb: Path, tmp_path: Path, existing: bool, expected_session: str
+) -> None:
+    (tmp_path / dandiset_metadata_file).write_text("{}\n")
+    folder = tmp_path / "sub-mouse001"
+    legacy = folder / "sub-mouse001_ses-session-id1_behavior.nwb"
+    if existing:
+        folder.mkdir()
+        legacy.touch()
     r = CliRunner().invoke(
         organize,
         [
@@ -538,10 +860,13 @@ def test_organize_required_field(simple2_nwb: Path, tmp_path: Path) -> None:
         ],
     )
     assert r.exit_code == 0
-    assert list_paths(tmp_path) == [
+    expected = [
         tmp_path / dandiset_metadata_file,
-        tmp_path / "sub-mouse001" / "sub-mouse001_ses-session-id1.nwb",
+        folder / f"sub-mouse001_ses-{expected_session}.nwb",
     ]
+    if existing:
+        expected.append(legacy)
+    assert list_paths(tmp_path) == expected
 
 
 @pytest.mark.ai_generated

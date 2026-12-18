@@ -271,6 +271,23 @@ def _scan_neurodata_types(grp: h5py.File) -> list[tuple[Any, Any]]:
     return out
 
 
+def get_nwb_identifiers(path: Path) -> dict[str, str]:
+    """Read the optional NWB identifiers needed for path validation."""
+    if nwb_has_external_links(path):
+        return {}
+    identifiers = {}
+    with h5py.File(path, "r") as fp:
+        for key in ("general/subject/subject_id", "general/session_id"):
+            dataset = fp.get(key)
+            if isinstance(dataset, h5py.Dataset) and dataset.shape == ():
+                value = dataset[()]
+                if isinstance(value, bytes):
+                    value = value.decode("utf-8")
+                if isinstance(value, str):
+                    identifiers[key.rsplit("/", 1)[-1]] = value
+    return identifiers
+
+
 def _get_pynwb_metadata(path: str | Path | Readable) -> dict[str, Any]:
     out = {}
     with open_readable(path) as fp, h5py.File(fp, "r") as h5, NWBHDF5IO(
