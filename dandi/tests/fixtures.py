@@ -37,6 +37,8 @@ from ..consts import (
     metadata_nwb_file_fields,
 )
 from ..dandiapi import DandiAPIClient, RemoteDandiset
+from ..metadata import terms
+from ..metadata.terms import OntologyTerm, TermStatus, UnresolvedTerm
 from ..pynwb_utils import make_nwb_file
 from ..upload import upload
 
@@ -79,6 +81,53 @@ def no_nwbinspector_etelemetry(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "dandi.files.bases._get_latest_nwb_inspector_version", lambda: None
     )
+
+
+@dataclass
+class FakeOLS:
+    """
+    Stands in for the Ontology Lookup Service: answers lookups of the terms in
+    `terms`, and that any other term does not exist
+    """
+
+    #: What a lookup of a term gives, by the term's IRI
+    terms: dict[str, OntologyTerm | UnresolvedTerm] = field(default_factory=dict)
+    #: The IRIs looked up, in order
+    queries: list[str] = field(default_factory=list)
+
+    def add_term(
+        self, iri: str, label: str, genbank_common_name: str | None = None
+    ) -> None:
+        synonyms = (
+            ((genbank_common_name, "genbank common name"),)
+            if genbank_common_name
+            else ()
+        )
+        self.terms[iri] = OntologyTerm(iri=iri, label=label, synonyms=synonyms)
+
+    def add_failure(
+        self, iri: str, status: TermStatus, reason: str = "test failure"
+    ) -> None:
+        self.terms[iri] = UnresolvedTerm(iri, status, reason)
+
+    def query(self, ontology: str, iri: str) -> OntologyTerm | UnresolvedTerm:
+        self.queries.append(iri)
+        return self.terms.get(iri) or UnresolvedTerm(
+            iri, TermStatus.NOT_FOUND, f"no such term in {ontology}"
+        )
+
+
+@pytest.fixture
+def fake_ols(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeOLS]:
+    """
+    Look ontology terms up in a `FakeOLS` instead of online, starting with no
+    lookups remembered
+    """
+    fake = FakeOLS()
+    terms._reset()
+    monkeypatch.setattr(terms, "_query_ols", fake.query)
+    yield fake
+    terms._reset()
 
 
 # TODO: move into some common fixtures.  We might produce a number of files

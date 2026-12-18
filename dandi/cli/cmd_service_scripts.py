@@ -27,6 +27,7 @@ from .. import __version__, lgr
 from ..dandiapi import DandiAPIClient, RemoteBlobAsset, RESTFullAPIClient
 from ..dandiarchive import parse_dandi_url
 from ..exceptions import HTTP404Error, NotFoundError
+from ..metadata.terms import describe_unresolved_terms, find_unresolved_terms
 from ..utils import yaml_dump
 
 T = TypeVar("T")
@@ -264,6 +265,7 @@ def reextract_metadata(url: str, diff: bool, when: str) -> None:
             "URL must explicitly point to a draft version of a Dandiset"
         )
     current_schema_version = Version(DANDI_SCHEMA_VERSION)
+    not_updated: list[str] = []
     with parsed_url.navigate(authenticate=True, strict=True) as (_, _, assets):
         for asset in assets:
             if PurePosixPath(asset.path).suffix.lower() != ".nwb":
@@ -311,6 +313,18 @@ def reextract_metadata(url: str, diff: bool, when: str) -> None:
                 lgr.info("Extracting new metadata for asset")
                 metadata = nwb2asset(asset.as_readable(), digest=digest)
                 metadata.path = asset.path
+                # Metadata from failed lookups of ontology terms has the terms'
+                # IRIs for their names; the archive must not get those
+                if unresolved := find_unresolved_terms(metadata):
+                    lgr.error(
+                        "Not updating metadata of asset %s (%s): ontology terms "
+                        "could not be resolved: %s",
+                        asset.identifier,
+                        asset.path,
+                        describe_unresolved_terms(unresolved),
+                    )
+                    not_updated.append(asset.path)
+                    continue
                 mddict = metadata.model_dump(mode="json", exclude_none=True)
                 if diff:
                     oldmd = asset.get_raw_metadata()
@@ -328,6 +342,11 @@ def reextract_metadata(url: str, diff: bool, when: str) -> None:
                     )
                 lgr.info("Saving new asset metadata")
                 asset.set_raw_metadata(mddict)
+    if not_updated:
+        raise click.ClickException(
+            f"Metadata of {len(not_updated)} asset(s) not updated, as ontology "
+            f"terms in it could not be resolved: {', '.join(not_updated)}"
+        )
 
 
 @service_scripts.command()

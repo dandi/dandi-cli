@@ -7,16 +7,21 @@ from pathlib import Path
 import re
 import sys
 from types import SimpleNamespace
+from typing import Any
 
 import anys
 import click
 from click.testing import CliRunner
 from dandischema.models import ID_PATTERN
+import pynwb
 import pytest
 import responses
 
 from dandi import __version__
-from dandi.tests.fixtures import SampleDandiset
+from dandi.metadata import terms
+from dandi.metadata.terms import TermStatus
+from dandi.pynwb_utils import make_nwb_file
+from dandi.tests.fixtures import FakeOLS, SampleDandiset
 
 from .. import cmd_service_scripts
 from ..cmd_service_scripts import (
@@ -53,6 +58,43 @@ def test_reextract_metadata(
         "sub-mouse001/sub-mouse001.nwb"
     ).identifier
     assert asset_id2 != asset_id
+
+
+@pytest.mark.ai_generated
+def test_reextract_metadata_unresolved_species(
+    monkeypatch: pytest.MonkeyPatch,
+    new_dandiset: SampleDandiset,
+    simple1_nwb_metadata: dict[str, Any],
+    fake_ols: FakeOLS,
+) -> None:
+    pytest.importorskip("remfile")
+    iri = "http://purl.obolibrary.org/obo/NCBITaxon_1234175"
+    fake_ols.add_term(iri, "Cyperus bulbosus")
+    (new_dandiset.dspath / "sub-1").mkdir()
+    make_nwb_file(
+        new_dandiset.dspath / "sub-1" / "sub-1.nwb",
+        subject=pynwb.file.Subject(subject_id="1", age="P30D", sex="M", species=iri),
+        **simple1_nwb_metadata,
+    )
+    new_dandiset.upload()
+    asset = new_dandiset.dandiset.get_asset_by_path("sub-1/sub-1.nwb")
+    # In a later process, the species cannot be looked up: the asset's metadata
+    # must not be replaced with metadata having the IRI for the species' name
+    terms._reset()
+    fake_ols.add_failure(iri, TermStatus.UNVERIFIED, "test failure")
+    new_dandiset.api.monkeypatch_set_api_key_env(monkeypatch)
+    r = CliRunner().invoke(
+        service_scripts,
+        ["reextract-metadata", "--when=always", new_dandiset.dandiset.version_api_url],
+    )
+    assert r.exit_code == 1, r.output
+    assert "Metadata of 1 asset(s) not updated" in r.output
+    assert "sub-1/sub-1.nwb" in r.output
+    asset2 = new_dandiset.dandiset.get_asset_by_path("sub-1/sub-1.nwb")
+    assert asset2.identifier == asset.identifier
+    assert asset2.get_raw_metadata()["wasAttributedTo"][0]["species"]["name"] == (
+        "Cyperus bulbosus"
+    )
 
 
 def record_only_doi_requests(request):

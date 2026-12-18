@@ -3,18 +3,17 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from functools import lru_cache
+import json
+from pathlib import Path
 import re
 from typing import Any, TypedDict, TypeVar
 from uuid import uuid4
-from xml.dom.minidom import parseString
 
 from dandischema import models
-import requests
-import tenacity
 from yarl import URL
 
 from .brain_areas import locations_to_ccf_mouse_anatomy
+from .terms import OntologyTerm, lookup_term
 from .. import __version__
 from ..utils import ensure_datetime
 
@@ -382,9 +381,37 @@ def extract_cellLine(metadata: dict) -> str | None:
 
 NCBITAXON_URI_TEMPLATE = "http://purl.obolibrary.org/obo/NCBITaxon_{}"
 
+#: An NCBITaxon IRI as given in a ``species`` field, the taxon ID captured
+NCBITAXON_IRI_REGEX = re.compile(
+    r"https?://purl\.obolibrary\.org/obo/NCBITaxon_([0-9]+)/?", flags=re.I
+)
+
 #: Separator between the current scientific name and the GenBank common name
 #: within `SpeciesRecord.name`
 SPECIES_NAME_SEPARATOR = " - "
+
+#: The registry of species bundled with dandi-cli, from which `species_map` is
+#: loaded
+SPECIES_REGISTRY_PATH = (
+    Path(__file__).resolve().parent.parent / "data" / "vocab" / "ncbitaxon.json"
+)
+
+#: Where the name of a species in the registry (its ``name_from``) comes from:
+#:
+#: ``"curated"``
+#:     Chosen by hand.  Only the species listed before the registry existed
+#:     have such names; any other species gets a name of one of the other
+#:     kinds, so that every way of looking it up gives the same name.
+#: ``"ontology"``
+#:     Made by `ncbitaxon_name()` from the species' NCBITaxon term, as when an
+#:     IRI not in the registry is looked up.
+#: ``"archive"``
+#:     The name the archive already stores for the species, kept so that the
+#:     species does not get a second name there.
+SPECIES_NAME_SOURCES = frozenset({"curated", "ontology", "archive"})
+
+#: The keys an entry of the species registry may have
+_SPECIES_ENTRY_KEYS = frozenset({"name", "name_from", "prefix", "common_names"})
 
 
 @dataclass(frozen=True)
@@ -407,7 +434,9 @@ class SpeciesRecord:
         would fail to match.
     name : str
         The canonical DANDI name, formatted as
-        ``"{current scientific name} - {GenBank common name}"``.
+        ``"{current scientific name} - {common name}"``, or as just the
+        scientific name for a species without a common name (see
+        `SPECIES_NAME_SOURCES` for where the name comes from).
     """
 
     common_names: tuple[str, ...]
@@ -449,10 +478,12 @@ class SpeciesRecord:
             raise ValueError(
                 f"Taxon id {self.taxon_id!r} of {self.name!r} must be numeric"
             )
-        if SPECIES_NAME_SEPARATOR not in self.name:
+        # As the separator is surrounded by spaces, this also ensures that
+        # neither part of a name with a separator is blank
+        if not self.name or self.name != self.name.strip():
             raise ValueError(
-                f"Name {self.name!r} of {self.uri} must be formatted as "
-                f"'{{scientific name}}{SPECIES_NAME_SEPARATOR}{{common name}}'"
+                f"Name {self.name!r} of {self.uri} must be non-empty and have no "
+                "leading or trailing whitespace"
             )
 
     @property
@@ -466,9 +497,14 @@ class SpeciesRecord:
         return self.name.split(SPECIES_NAME_SEPARATOR, 1)[0]
 
     @property
-    def genbank_common_name(self) -> str:
-        """The GenBank common name, i.e. the part of `name` after the separator"""
-        return self.name.split(SPECIES_NAME_SEPARATOR, 1)[1]
+    def genbank_common_name(self) -> str | None:
+        """The common name, i.e. the part of `name` after the separator, if any
+
+        It is the GenBank common name, except where the name was kept as the
+        archive stores it (see `SPECIES_NAME_SOURCES`).
+        """
+        parts = self.name.split(SPECIES_NAME_SEPARATOR, 1)
+        return parts[1] if len(parts) == 2 else None
 
     def matches_name(self, value: str) -> bool:
         """Whether `value` identifies this species by its full `name`, either
@@ -477,6 +513,7 @@ class SpeciesRecord:
         `value` is normalized here, so callers need not pre-normalize it.
         """
         value = value.strip().lower()
+        common_name = self.genbank_common_name
         return (
             value == self.name.lower()
             or (
@@ -484,7 +521,7 @@ class SpeciesRecord:
                 and re.match(rf"{re.escape(self.prefix)}(?![a-z])", value) is not None
             )
             or value == self.scientific_name.lower()
-            or value == self.genbank_common_name.lower()
+            or (common_name is not None and value == common_name.lower())
         )
 
     def matches_common_name(self, value: str) -> bool:
@@ -496,201 +533,146 @@ class SpeciesRecord:
         return any(value == common_name for common_name in self.common_names)
 
 
-species_map = [
-    SpeciesRecord(
-        ("mouse",),
-        "mus",
-        "10090",
-        "Mus musculus - House mouse",
-    ),
-    SpeciesRecord(
-        ("human",),
-        "homo",
-        "9606",
-        "Homo sapiens - Human",
-    ),
-    SpeciesRecord(
-        ("brown rat", "rat", "norvegicus"),
-        None,
-        "10116",
-        "Rattus norvegicus - Norway rat",
-    ),
-    SpeciesRecord(
-        ("rattus rattus",),
-        None,
-        "10117",
-        "Rattus rattus - Black rat",
-    ),
-    SpeciesRecord(
-        ("mulatta", "rhesus"),
-        None,
-        "9544",
-        "Macaca mulatta - Rhesus monkey",
-    ),
-    SpeciesRecord(
-        ("jacchus",),
-        None,
-        "9483",
-        "Callithrix jacchus - Common marmoset",
-    ),
-    SpeciesRecord(
-        ("melanogaster", "fruit fly"),
-        None,
-        "7227",
-        "Drosophila melanogaster - Fruit fly",
-    ),
-    SpeciesRecord(
-        ("danio", "zebrafish", "zebra fish"),
-        None,
-        "7955",
-        "Danio rerio - Zebra fish",
-    ),
-    SpeciesRecord(
-        ("c. elegans", "caenorhabditis elegans"),
-        "caenorhabditis",
-        "6239",
-        "Caenorhabditis elegans - Roundworm",
-    ),
-    SpeciesRecord(
-        ("pig-tailed macaque", "pigtail monkey", "pigtail macaque"),
-        None,
-        "9545",
-        "Macaca nemestrina - Pig-tailed macaque",
-    ),
-    SpeciesRecord(
-        ("bonnet macaque", "bonnet monkey", "radiata"),
-        None,
-        "9548",
-        "Macaca radiata - Bonnet macaque",
-    ),
-    SpeciesRecord(
-        ("mongolian gerbil", "mongolian jird"),
-        None,
-        "10047",
-        "Meriones unguiculatus - Mongolian gerbil",
-    ),
-    SpeciesRecord(
-        ("common paper wasp",),
-        None,
-        "30207",
-        "Polistes fuscatus - Common paper wasp",
-    ),
-    SpeciesRecord(
-        ("ferret", "mustela furo"),
-        None,
-        "9669",
-        "Mustela putorius furo - Domestic ferret",
-    ),
-]
+def _load_species_registry(path: Path = SPECIES_REGISTRY_PATH) -> list[SpeciesRecord]:
+    """Load the species registry at ``path`` as a list of `SpeciesRecord`
 
-
-@lru_cache(maxsize=None)  # type: ignore[arg-type]
-@tenacity.retry(
-    reraise=True,
-    stop=tenacity.stop_after_attempt(3),
-    wait=tenacity.wait_exponential(exp_base=1.25, multiplier=1.25),
-)
-def parse_purlobourl(
-    url: str, lookup: tuple[str, ...] | None = None
-) -> dict[str, str] | None:
-    """Parse an Ontobee URL to return properties of a Class node
-
-    :param url: Ontobee URL
-    :param lookup: list of XML nodes to lookup
-    :return: dictionary containing found nodes
+    The registry is a JSON object with a ``format`` (``1``), a ``source``
+    (where the names that come from the ontology were obtained), and the
+    ``terms``: a mapping from NCBITaxon IRIs to entries with a ``name``, its
+    ``name_from`` (one of `SPECIES_NAME_SOURCES`), and optionally a ``prefix``
+    and ``common_names`` (see `SpeciesRecord`).
     """
 
-    if url.startswith(NCBITAXON_URI_TEMPLATE.format("")):
-        rdf_content_url = f"https://ontobee.org/ontology/rdf/NCBITaxon?iri={url}"
-        req = requests.get(rdf_content_url, allow_redirects=True, timeout=30)
-    else:
-        req = requests.get(url, allow_redirects=True, timeout=30)
-    req.raise_for_status()
-    doc = parseString(req.text)
-    for elfound in doc.getElementsByTagName("Class"):
-        about = elfound.attributes.getNamedItem("rdf:about")
-        if about is not None and about.value == url:
-            break
-    else:
-        return None
-    values = {}
-    if lookup is None:
-        lookup = ("rdfs:label", "oboInOwl:hasExactSynonym")
-    for key in lookup:
-        elchild = elfound.getElementsByTagName(key)
-        if elchild:
-            elchild0 = elchild[0]
-            node_value = elchild0.childNodes[0].nodeValue
-            if node_value is not None:
-                values[key] = node_value.capitalize()
-    return values
+    def no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        keys = [k for k, _ in pairs]
+        if dups := sorted({k for k in keys if keys.count(k) > 1}):
+            raise ValueError(f"{path}: duplicate keys {dups}")
+        return dict(pairs)
+
+    data = json.loads(
+        path.read_text(encoding="utf-8"), object_pairs_hook=no_duplicate_keys
+    )
+    if not isinstance(data, dict) or data.get("format") != 1:
+        fmt = data.get("format") if isinstance(data, dict) else None
+        raise ValueError(f"{path}: unsupported format {fmt!r}")
+    if not isinstance(terms := data.get("terms"), dict):
+        raise ValueError(f"{path}: no 'terms' mapping")
+    records = []
+    for iri, entry in terms.items():
+        if (
+            m := re.fullmatch(
+                r"http://purl\.obolibrary\.org/obo/NCBITaxon_([0-9]+)", iri
+            )
+        ) is None:
+            raise ValueError(f"{path}: {iri!r} is not an NCBITaxon IRI")
+        if not isinstance(entry, dict):
+            raise ValueError(f"{path}: invalid entry for {iri}: {entry!r}")
+        if unknown := sorted(set(entry) - _SPECIES_ENTRY_KEYS):
+            raise ValueError(f"{path}: unknown keys {unknown} for {iri}")
+        if entry.get("name_from") not in SPECIES_NAME_SOURCES:
+            raise ValueError(
+                f"{path}: invalid name_from {entry.get('name_from')!r} for {iri}"
+            )
+        name = entry.get("name")
+        prefix = entry.get("prefix")
+        common_names = entry.get("common_names", [])
+        if (
+            not isinstance(name, str)
+            or not (prefix is None or isinstance(prefix, str))
+            or not isinstance(common_names, list)
+            or not all(isinstance(c, str) for c in common_names)
+        ):
+            raise ValueError(f"{path}: invalid entry for {iri}: {entry!r}")
+        records.append(SpeciesRecord(tuple(common_names), prefix, m[1], name))
+    names = [record.name for record in records]
+    if dups := sorted({n for n in names if names.count(n) > 1}):
+        raise ValueError(f"{path}: names given to more than one species: {dups}")
+    return records
+
+
+#: The species that are recognized without looking them up online, loaded from
+#: the registry at `SPECIES_REGISTRY_PATH`
+species_map = _load_species_registry()
+
+_species_by_uri = {record.uri: record for record in species_map}
+
+
+def ncbitaxon_name(term: OntologyTerm) -> str:
+    """Return the DANDI name of a species, given its NCBITaxon term
+
+    The name is the term's label (the scientific name), followed by
+    `SPECIES_NAME_SEPARATOR` and the term's GenBank common name if it has one,
+    each with its first letter upper-cased, e.g. ``"Mustela putorius furo -
+    Domestic ferret"`` for ``NCBITaxon_9669``.  A suffix that tells the label
+    apart from that of another taxon (as in ``"Mus <genus>"`` for
+    ``NCBITaxon_10088``) is left out.
+    """
+    name = _upper_first(re.sub(r"\s*<[^<>]*>$", "", term.label) or term.label)
+    if (common := term.synonym_of_type("genbank common name")) and common.strip():
+        name += SPECIES_NAME_SEPARATOR + _upper_first(common.strip())
+    return name
+
+
+def _upper_first(s: str) -> str:
+    return s[:1].upper() + s[1:]
 
 
 def extract_species(metadata: dict) -> models.SpeciesType | None:
-    value_orig = metadata.get("species", None)
-    value_matches: list[tuple[str, str | None]] = []  # of (value_id, value)
-    if value_orig is not None and value_orig != "":
-        if m := re.fullmatch(
-            r"https?://purl\.obolibrary\.org/obo/NCBITaxon_([0-9]+)/?",
-            value_orig,
-            flags=re.I,
-        ):
-            normed_value = NCBITAXON_URI_TEMPLATE.format(m[1])
-            for record in species_map:
-                if record.uri == normed_value:
-                    value_matches.append((record.uri, record.name))
-                    break
-            else:
-                value_id = value_orig
-                lookup = ("rdfs:label", "oboInOwl:hasExactSynonym")
-                try:
-                    result: dict[str, str] | None = parse_purlobourl(
-                        value_orig, lookup=lookup
-                    )
-                except ConnectionError:
-                    value = None
-                else:
-                    value = None
-                    if result is not None:
-                        value = " - ".join(
-                            [result[key] for key in lookup if key in result]
-                        )
-                # dandischema requires a name; fall back to the IRI itself
-                value_matches.append((value_id, value or value_id))
-        else:
-            lower_value = value_orig.lower().strip()
-            for record in species_map:
-                if record.matches_name(lower_value):
-                    value_matches.append((record.uri, record.name))
-            # only if no matches -- try to match by common names within common names
-            if not value_matches:
-                for record in species_map:
-                    if record.matches_common_name(lower_value):
-                        value_matches.append((record.uri, record.name))
+    """Return the species given by the ``species`` field of ``metadata``
 
-        value_matches = list(set(value_matches))  # unique values
-        if not value_matches:
-            raise ValueError(
-                f"Cannot interpret species field: {value_orig}. Please "
-                "contact help@dandiarchive.org to add your species. "
-                "You can also put the entire url from NCBITaxon "
-                "(http://www.ontobee.org/ontology/NCBITaxon) into "
-                "your species field in your NWB file. For example: "
-                "http://purl.obolibrary.org/obo/NCBITaxon_9606 is the "
-                "url for the species Homo sapiens. Please note that "
-                "this url is case sensitive."
-            )
-        elif len(value_matches) > 1:
-            raise ValueError(
-                f"Got multiple ({len(value_matches)}) species matched for "
-                f"{value_orig}: {value_matches}.  Should not happen. "
-                "Either you need to be more specific or our code needs "
-                "fixing - contact help@dandiarchive.org."
-            )
-        value_id, value = value_matches[0]
-        return models.SpeciesType(identifier=value_id, name=value)
-    else:
+    The species is given by its NCBITaxon IRI, or by a name of one of the
+    species in `species_map`.  An IRI not in `species_map` is looked up online
+    (see `dandi.metadata.terms`); if that fails, the species gets its IRI for a
+    name and `~dandi.metadata.terms.find_unresolved_terms` reports it.
+
+    Raises
+    ------
+    ValueError
+        If the value is a name matching none of the species in `species_map`,
+        or more than one
+    """
+    value_orig = metadata.get("species", None)
+    if value_orig is None or value_orig == "":
         return None
+    if m := NCBITAXON_IRI_REGEX.fullmatch(value_orig):
+        iri = NCBITAXON_URI_TEMPLATE.format(m[1])
+        if (record := _species_by_uri.get(iri)) is not None:
+            return models.SpeciesType(identifier=record.uri, name=record.name)
+        term = lookup_term("ncbitaxon", iri)
+        # dandischema requires a name; an unresolved IRI is its own name
+        name = iri if term is None else ncbitaxon_name(term)
+        return models.SpeciesType(identifier=iri, name=name)
+    value_matches: list[tuple[str, str]] = []  # of (value_id, value)
+    lower_value = value_orig.lower().strip()
+    for record in species_map:
+        if record.matches_name(lower_value):
+            value_matches.append((record.uri, record.name))
+    # only if no matches -- try to match by common names within common names
+    if not value_matches:
+        for record in species_map:
+            if record.matches_common_name(lower_value):
+                value_matches.append((record.uri, record.name))
+    value_matches = list(set(value_matches))  # unique values
+    if not value_matches:
+        raise ValueError(
+            f"Cannot interpret species field: {value_orig}. Please "
+            "contact help@dandiarchive.org to add your species. "
+            "You can also put the entire url from NCBITaxon "
+            "(https://www.ebi.ac.uk/ols4/ontologies/ncbitaxon) into "
+            "your species field in your NWB file. For example: "
+            "http://purl.obolibrary.org/obo/NCBITaxon_9606 is the "
+            "url for the species Homo sapiens. Please note that "
+            "this url is case sensitive."
+        )
+    elif len(value_matches) > 1:
+        raise ValueError(
+            f"Got multiple ({len(value_matches)}) species matched for "
+            f"{value_orig}: {value_matches}.  Should not happen. "
+            "Either you need to be more specific or our code needs "
+            "fixing - contact help@dandiarchive.org."
+        )
+    value_id, value = value_matches[0]
+    return models.SpeciesType(identifier=value_id, name=value)
 
 
 def extract_assay_type(metadata: dict) -> list[models.AssayType] | None:
