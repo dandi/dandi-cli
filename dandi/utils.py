@@ -14,7 +14,7 @@ import json
 from mimetypes import guess_type
 import os
 import os.path as op
-from pathlib import Path, PurePath, PurePosixPath
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 import pdb
 import platform
 import re
@@ -492,6 +492,17 @@ def path_is_subpath(path: str, prefix: str) -> bool:
     """
     path, prefix = _get_normalized_paths(path, prefix)
     return (len(prefix) < len(path)) and path.startswith(prefix)
+
+
+def path_leaves_directory(path: str) -> bool:
+    """
+    Whether the relative path ``path``, joined to a directory, points outside
+    of it: it is absolute, has a drive, or has a ``..`` component.  ``path`` is
+    parsed as a Windows path, which splits on backslashes too, so that a path
+    leaving the directory only on Windows is refused on every OS.
+    """
+    p = PureWindowsPath(path)
+    return bool(p.anchor) or ".." in p.parts
 
 
 def shortened_repr(value: Any, length: int = 30) -> str:
