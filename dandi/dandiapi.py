@@ -90,6 +90,7 @@ from .utils import (
     is_interactive,
     is_page2_url,
     joinurl,
+    path_leaves_directory,
 )
 
 if TYPE_CHECKING:
@@ -1603,6 +1604,9 @@ class RemoteDandiset:
 
         ``path`` is normalized first to possibly remove leading ``./`` or relative
         paths (e.g., ``../``) within it.
+
+        :raises ValueError: if the path of an asset, relative to
+            ``assets_dirpath``, leads outside of ``dirpath``
         """
         if assets_dirpath and not assets_dirpath.endswith("/"):
             assets_dirpath += "/"
@@ -1610,6 +1614,20 @@ class RemoteDandiset:
         # to deduce portion of the path to strip off.
         assets_dirpath = self._normalize_path(assets_dirpath)
         assets = list(self.get_assets_with_path_prefix(assets_dirpath))
+        # The asset paths come from the server, which must not make us write
+        # outside of ``dirpath``; refuse before downloading anything
+        if refused := [
+            a.path
+            for a in assets
+            if path_leaves_directory(a.path[len(assets_dirpath) :])
+        ]:
+            shown = ", ".join(map(repr, refused[:5]))
+            if len(refused) > 5:
+                shown += f" and {len(refused) - 5} more"
+            raise ValueError(
+                f"Refusing to download assets {shown}: their paths lead"
+                f" outside of {str(dirpath)!r}"
+            )
         for a in assets:
             filepath = Path(dirpath, a.path[len(assets_dirpath) :])
             filepath.parent.mkdir(parents=True, exist_ok=True)

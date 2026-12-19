@@ -88,6 +88,23 @@ def test_upload(
     assert paths[0].stat().st_size == simple1_nwb.stat().st_size
 
 
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("bad_path", ["dir/../../evil.txt", "dir/\\evil.txt"])
+def test_download_directory_path_leaving_dirpath(
+    mocker: MockerFixture, tmp_path: Path, bad_path: str
+) -> None:
+    """An asset path sent by the server cannot make `download_directory()`
+    write outside of ``dirpath``: nothing is downloaded then"""
+    good = mocker.Mock(path="dir/file.txt")
+    bad = mocker.Mock(path=bad_path)
+    d = mocker.Mock(_normalize_path=RemoteDandiset._normalize_path)
+    d.get_assets_with_path_prefix.return_value = iter([good, bad])
+    with pytest.raises(ValueError, match="Refusing to download assets"):
+        RemoteDandiset.download_directory(d, "dir", tmp_path)
+    good.download.assert_not_called()
+    bad.download.assert_not_called()
+
+
 def test_publish_and_manipulate(new_dandiset: SampleDandiset, tmp_path: Path) -> None:
     d = new_dandiset.dandiset
     dandiset_id = d.identifier

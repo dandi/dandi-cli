@@ -68,6 +68,7 @@ from .utils import (
     get_retry_after,
     is_same_time,
     path_is_subpath,
+    path_leaves_directory,
     pluralize,
     yaml_load,
 )
@@ -356,7 +357,19 @@ class Downloader:
                 path = self.url.get_asset_download_path(
                     asset, preserve_tree=self.preserve_tree
                 )
+                # Recorded even when refused, so that --sync keeps a local copy,
+                # as it does for an asset that fails below
                 self.asset_download_paths.add(path)
+                if path_leaves_directory(path):
+                    # The asset path comes from the server, which must not
+                    # make us write outside of the output directory
+                    yield {
+                        "path": asset.path,
+                        "status": "error",
+                        "message": f"Refusing to download asset {asset.path!r}:"
+                        " its path leads outside of the output directory",
+                    }
+                    continue
                 download_path = Path(self.output_path, path)
                 path = str(self.output_prefix / path)
 
@@ -1085,12 +1098,25 @@ def _download_zarr(
         make_zarr_entry_filter(list(required_filters)) if required_filters else None
     )
     matched_required = False
+    # Entries whose keys, sent by the server, would make us write outside of
+    # the Zarr's directory
+    refused: list[str] = []
 
     def unmatched_required_error() -> dict:
         patterns = ", ".join(repr(f.pattern) for f in required_filters)
         return {
             "status": "error",
             "message": f"No entries in the Zarr asset match {patterns}",
+        }
+
+    def refused_error() -> dict:
+        shown = ", ".join(map(repr, refused[:5]))
+        if len(refused) > 5:
+            shown += f" and {len(refused) - 5} more"
+        return {
+            "status": "error",
+            "message": f"Refusing to download Zarr entries {shown}:"
+            " their paths lead outside of the Zarr's directory",
         }
 
     def digest_callback(path: str, algoname: str, d: str) -> None:
@@ -1102,6 +1128,9 @@ def _download_zarr(
         for entry in asset.iterfiles():
             entry_path = str(entry)
             if zarr_entry_filter is not None and not zarr_entry_filter(entry_path):
+                continue
+            if path_leaves_directory(entry_path):
+                refused.append(entry_path)
                 continue
             if required_match is not None and required_match(entry_path):
                 matched_required = True
@@ -1139,12 +1168,20 @@ def _download_zarr(
             if final_out is not None:
                 break
         else:
-            if required_filters and not matched_required:
+            if refused:
+                yield refused_error()
+            elif required_filters and not matched_required:
                 yield unmatched_required_error()
             elif zarr_entry_filter is not None:
                 # Filter matched no entries; still report completion
                 yield {"status": "done"}
             return
+
+    if refused:
+        # The Zarr is incomplete: neither delete local files that are not
+        # among the entries downloaded nor verify the Zarr's checksum
+        yield refused_error()
+        return
 
     if required_filters and not matched_required:
         # Entries downloaded for the ``--zarr`` filters do not make up for the

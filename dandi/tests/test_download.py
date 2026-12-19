@@ -39,7 +39,7 @@ from .test_helpers import (
     zarr_format_of,
 )
 from ..consts import DRAFT, MTIME_TOLERANCE, SyncMode, dandiset_metadata_file
-from ..dandiapi import RemoteZarrAsset
+from ..dandiapi import AssetType, RemoteZarrAsset
 from ..dandiarchive import DandisetURL, parse_dandi_url
 from ..download import (
     DownloadDirectory,
@@ -51,6 +51,7 @@ from ..download import (
     PYOUTHelper,
     _check_attempts_and_sleep,
     _download_file,
+    _download_zarr,
     download,
 )
 from ..exceptions import NotFoundError
@@ -1795,6 +1796,159 @@ def test_downloader_zarr_filters(
         assert all(dl.zarr_entry_filter(p) for p in included)
         assert excluded is not None
         assert not any(dl.zarr_entry_filter(p) for p in excluded)
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "asset_path,leaves",
+    [
+        ("sub-1/file.txt", False),
+        # Dots that do not make up a whole component are fine
+        ("sub-1/..file.txt", False),
+        ("sub-1/.../file.txt", False),
+        ("../evil.txt", True),
+        ("sub-1/../../evil.txt", True),
+        # Only a leading slash is stripped, leaving "../evil.txt"
+        ("/../evil.txt", True),
+        # These leave the output directory on Windows
+        ("..\\evil.txt", True),
+        ("sub-1\\..\\..\\evil.txt", True),
+        ("\\evil.txt", True),
+        ("C:evil.txt", True),
+        ("C:/evil.txt", True),
+        ("\\\\host\\share\\evil.txt", True),
+    ],
+)
+def test_download_asset_path_leaving_output_dir(
+    tmp_path: Path, asset_path: str, leaves: bool
+) -> None:
+    """An asset path sent by the server cannot make us write outside of the
+    output directory: such an asset is reported as an error instead"""
+    _, targets, records = _download_mock_assets(tmp_path, [asset_path])
+    if leaves:
+        assert targets == []
+        assert records == [_refused_asset_record(asset_path)]
+    else:
+        assert targets == [tmp_path / "000027" / asset_path]
+        assert records == [{"status": "done", "path": str(Path("000027", asset_path))}]
+
+
+@pytest.mark.ai_generated
+def test_download_asset_path_leaving_output_dir_others_downloaded(
+    tmp_path: Path,
+) -> None:
+    """Refusing an asset skips only that asset"""
+    _, targets, records = _download_mock_assets(
+        tmp_path, ["../evil.txt", "sub-1/file.txt"]
+    )
+    assert targets == [tmp_path / "000027" / "sub-1" / "file.txt"]
+    assert records == [
+        _refused_asset_record("../evil.txt"),
+        {"status": "done", "path": str(Path("000027", "sub-1", "file.txt"))},
+    ]
+
+
+@pytest.mark.ai_generated
+@mark.skipif_on_windows  # a backslash cannot be in a file name
+def test_download_asset_path_leaving_output_dir_sync_keeps(tmp_path: Path) -> None:
+    """With --sync, the local copy of a refused asset is not deleted"""
+    local = tmp_path / "000027" / "\\evil.txt"
+    local.parent.mkdir()
+    local.write_text("old\n")
+    (tmp_path / "000027" / "gone.txt").write_text("old\n")
+    dl, targets, records = _download_mock_assets(tmp_path, ["\\evil.txt"])
+    assert targets == []
+    assert records == [_refused_asset_record("\\evil.txt")]
+    assert dl.delete_for_sync() == [tmp_path / "000027" / "gone.txt"]
+
+
+def _refused_asset_record(asset_path: str) -> dict:
+    return {
+        "path": asset_path,
+        "status": "error",
+        "message": f"Refusing to download asset {asset_path!r}: its path"
+        " leads outside of the output directory",
+    }
+
+
+def _download_mock_assets(
+    tmp_path: Path, asset_paths: list[str]
+) -> tuple[Downloader, list[Path], list[dict]]:
+    """Run `Downloader.download_generator()` for Dandiset 000027 on mock blob
+    assets with the given paths; return the downloader, the paths passed to
+    `_download_file()`, and the records yielded"""
+    assets = []
+    for asset_path in asset_paths:
+        asset = mock.Mock(path=asset_path, asset_type=AssetType.BLOB)
+        asset.get_raw_metadata.return_value = {
+            "digest": {"dandi:dandi-etag": "0" * 32 + "-1"},
+            "blobDateModified": "2026-01-01T00:00:00+00:00",
+        }
+        assets.append(asset)
+    targets: list[Path] = []
+
+    def download_file(_downloader: Any, path: Path, **_kwargs: Any) -> Iterator[dict]:
+        targets.append(path)
+        yield {"status": "done"}
+
+    dl = _make_downloader("dandi://dandi/000027", tmp_path)
+    with mock.patch.object(
+        dl.url, "navigate", lambda **_: nullcontext((None, None, assets))
+    ), mock.patch.object(dandi.download, "_download_file", download_file):
+        records = list(dl.download_generator())
+    return dl, targets, records
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("ok_keys", [[], ["0/0"], ["0/0", "0/1"]])
+def test_download_zarr_entry_leaving_zarr_dir(
+    tmp_path: Path, ok_keys: list[str]
+) -> None:
+    """A Zarr entry key sent by the server cannot make us write outside of the
+    Zarr's directory: such entries are skipped and the Zarr ends in one error,
+    without deleting local files or verifying the Zarr's checksum"""
+    bad_keys = ["../../evil.txt", "/tmp/evil.txt", "0\\..\\..\\evil.txt"]
+    entries = []
+    for key in bad_keys[:2] + ok_keys + bad_keys[2:]:
+        entry = mock.MagicMock(
+            digest=Digest(algorithm=DigestType.md5, value="0" * 32),
+            size=1,
+            modified=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        )
+        entry.configure_mock(**{"__str__.return_value": key})
+        entries.append(entry)
+    asset = mock.Mock(size=len(entries))
+    asset.iterfiles.return_value = iter(entries)
+    zarr_path = tmp_path / "x.zarr"
+    zarr_path.mkdir()
+    (zarr_path / "extra").write_text("local\n")
+    targets: list[Path] = []
+
+    def download_file(_downloader: Any, path: Path, **_kwargs: Any) -> Iterator[dict]:
+        targets.append(path)
+        yield {"status": "downloading"}
+        yield {"status": "done"}
+
+    with mock.patch.object(dandi.download, "_download_file", download_file):
+        records = list(
+            _download_zarr(
+                asset,
+                zarr_path,
+                toplevel_path=tmp_path,
+                existing=DownloadExisting.ERROR,
+                lock=Lock(),
+            )
+        )
+    assert sorted(targets) == sorted(zarr_path / k for k in ok_keys)
+    assert records[-1] == {
+        "status": "error",
+        "message": "Refusing to download Zarr entries"
+        f" {', '.join(map(repr, bad_keys))}:"
+        " their paths lead outside of the Zarr's directory",
+    }
+    assert all(r.get("status") != "done" for r in records)
+    assert (zarr_path / "extra").exists()
+    asset.get_digest.assert_not_called()
 
 
 def _upload_zarrs(ds: SampleDandiset, *names_subdirs: tuple[str, str]) -> None:
