@@ -1621,8 +1621,11 @@ class RemoteDandiset:
             for a in assets
             if path_leaves_directory(a.path[len(assets_dirpath) :])
         ]:
+            shown = ", ".join(map(repr, refused[:5]))
+            if len(refused) > 5:
+                shown += f" and {len(refused) - 5} more"
             raise ValueError(
-                f"Refusing to download assets {refused!r}: their paths lead"
+                f"Refusing to download assets {shown}: their paths lead"
                 f" outside of {str(dirpath)!r}"
             )
         for a in assets:
