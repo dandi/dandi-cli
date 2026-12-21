@@ -77,6 +77,31 @@ validate_cache = PersistentCache(
 )
 
 
+def inspect_nwbfile(filepath: str | Path) -> Iterator[Any]:
+    """Inspect the NWB file at ``filepath`` with NWB Inspector and its DANDI
+    configuration, yielding its ``InspectorMessage``\\s"""
+    # Avoid heavy import by importing within function:
+    from nwbinspector import Importance
+    from nwbinspector import inspect_nwbfile as inspect_nwbfile_path
+    from nwbinspector import load_config
+
+    yield from inspect_nwbfile_path(
+        nwbfile_path=filepath,
+        skip_validate=True,
+        config=load_config(filepath_or_keyword="dandi"),
+        importance_threshold=Importance.BEST_PRACTICE_VIOLATION,
+    )
+
+
+@contextmanager
+def _open_nwb_io(path: str | Path | Readable) -> Iterator[HDMFIO]:
+    """Open an NWB file for reading with its cached namespaces"""
+    with open_readable(path) as fp, h5py.File(fp, "r") as h5, NWBHDF5IO(
+        file=h5, load_namespaces=True
+    ) as io:
+        yield io
+
+
 def _sanitize_nwb_version(
     v: Any,
     filename: str | Path | None = None,
@@ -315,31 +340,6 @@ def _scan_neurodata_types(grp: h5py.File) -> list[tuple[Any, Any]]:
         if isinstance(v, h5py._hl.group.Group):
             out += _scan_neurodata_types(v)
     return out
-
-
-@contextmanager
-def _open_nwb_io(path: str | Path | Readable) -> Iterator[HDMFIO]:
-    """Open an NWB file for reading with its cached namespaces"""
-    with open_readable(path) as fp, h5py.File(fp, "r") as h5, NWBHDF5IO(
-        file=h5, load_namespaces=True
-    ) as io:
-        yield io
-
-
-def inspect_nwbfile(filepath: str | Path) -> Iterator[Any]:
-    """Inspect the NWB file at ``filepath`` with NWB Inspector and its DANDI
-    configuration, yielding its ``InspectorMessage``\\s"""
-    # Avoid heavy import by importing within function:
-    from nwbinspector import Importance
-    from nwbinspector import inspect_nwbfile as inspect_nwbfile_path
-    from nwbinspector import load_config
-
-    yield from inspect_nwbfile_path(
-        nwbfile_path=filepath,
-        skip_validate=True,
-        config=load_config(filepath_or_keyword="dandi"),
-        importance_threshold=Importance.BEST_PRACTICE_VIOLATION,
-    )
 
 
 def _get_pynwb_metadata(path: str | Path | Readable) -> dict[str, Any]:
