@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime
@@ -990,7 +990,7 @@ def _get_latest_nwb_inspector_version() -> Version | None:
     return Version(project["version"])
 
 
-def _is_nwb_directory_path_error(error: dict) -> bool:
+def _is_nwb_directory_path_error(error: Mapping[str, Any]) -> bool:
     """
     Whether a pydantic error is dandischema rejecting an asset path with a
     directory named ``*.nwb`` (which only reports the regex it failed to match)
