@@ -102,6 +102,10 @@ def find_dandi_files(
         `dandi.files.bids`.  Otherwise it is regular DANDI layout, and a warning
         says why.
 
+    .. versionchanged:: 0.87.0
+        A directory named :file:`*.nwb` is skipped, along with its contents,
+        with a warning.
+
     :param dandiset_path:
         The path to the root of the Dandiset in which the paths are located.
         All paths in ``paths`` must be equal to or subpaths of
@@ -150,6 +154,13 @@ def find_dandi_files(
                     bidsdd = bids
                     bids_roots.append(p)
                 path_queue.extend((q, bidsdd) for q in p.iterdir())
+            elif p.suffix == ".nwb":
+                # Reported as an error by `dandi validate`
+                lgr.warning(
+                    "%s: Ignoring directory named like an NWB file; NWB files"
+                    " stored as Zarr must be named *.nwb.zarr",
+                    p,
+                )
             elif any(p.iterdir()):
                 try:
                     df = dandi_file(p, dandiset_path, bids_dataset_description=bidsdd)

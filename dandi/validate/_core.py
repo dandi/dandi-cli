@@ -27,7 +27,7 @@ from ._types import (
 )
 from ..consts import dandiset_metadata_file
 from ..files import find_dandi_files
-from ..utils import find_parent_directory_containing
+from ..utils import find_files, find_parent_directory_containing
 
 BIDS_TO_DANDI = {
     "subject": "subject_id",
@@ -210,6 +210,23 @@ def validate(
                 path=Path(p),
                 message="Path is not inside a Dandiset",
             )
+        # `find_dandi_files()` skips directories named like NWB files
+        for d in [p] if p.endswith(".nwb") else find_files(
+            r"\.nwb\Z", p, dirs=True, dirs_avoid=r"\.nwb\Z"
+        ):
+            if os.path.isdir(d):
+                yield ValidationResult(
+                    id="DANDI.NWB_DIRECTORY",
+                    origin=ORIGIN_VALIDATION_DANDI_LAYOUT,
+                    severity=Severity.ERROR,
+                    scope=Scope.FOLDER,
+                    path=Path(d),
+                    dandiset_path=dandiset_path,
+                    message=(
+                        "Directory is named like an NWB file; NWB files stored"
+                        " as Zarr must be named *.nwb.zarr"
+                    ),
+                )
         for df in find_dandi_files(
             p, dandiset_path=dandiset_path, allow_all=allow_any_path
         ):
