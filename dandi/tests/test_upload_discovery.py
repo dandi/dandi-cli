@@ -5,8 +5,9 @@ from pytest_mock import MockerFixture
 
 from .test_files import mkpaths
 from ..dandiset import Dandiset
+from ..consts import SyncMode
 from ..files import find_dandi_files
-from ..upload import SyncMode, _partition_upload_assets, upload
+from ..upload import _partition_upload_assets, upload
 
 
 @pytest.mark.ai_generated
