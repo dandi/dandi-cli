@@ -2081,9 +2081,7 @@ def test_download_bids_dandiset_bidsignore(
     bidsignore.unlink()
     download(url, tmp_path, get_assets=False, existing=DownloadExisting.OVERWRITE)
     assert bidsignore.read_text() == "dandiset.yaml\n"
-    download(
-        url, tmp_path, bids=DownloadBIDS.NO, existing=DownloadExisting.OVERWRITE
-    )
+    download(url, tmp_path, bids=DownloadBIDS.NO, existing=DownloadExisting.OVERWRITE)
     assert bidsignore.read_text() == "*.log\n"
 
 
