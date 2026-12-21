@@ -35,6 +35,9 @@ In addition, an "obj" key with a value corresponding to the crc32 checksum of
 "object_id" is added if the aforementioned keys and the list of modalities are
 not sufficient to disambiguate different files.
 
+A directory named like an NWB file (:file:`*.nwb`) among the paths to organize
+is an error, as it is for ``dandi upload`` and ``dandi validate``.
+
 You can visit https://dandiarchive.org for a growing collection of
 (re)organized dandisets.
 

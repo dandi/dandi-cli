@@ -53,7 +53,7 @@ from ..download import (
     _download_file,
     download,
 )
-from ..exceptions import NotFoundError
+from ..exceptions import InvalidPathError, NotFoundError
 from ..misctypes import Digest
 from ..support.digests import Digester
 from ..utils import list_paths, yaml_load
@@ -501,6 +501,25 @@ def test_download_sync_do(
     )
     confirm_mock.assert_not_called()
     assert not (dspath / "file.txt").exists()
+
+
+@pytest.mark.ai_generated
+def test_download_sync_nwb_directory(
+    mocker: MockerFixture, text_dandiset: SampleDandiset, tmp_path: Path
+) -> None:
+    """A local directory named like an NWB file is an error for ``--sync``"""
+    dspath, confirm_mock = _prep_sync_download(mocker, text_dandiset, tmp_path, "yes")
+    (dspath / "foo.nwb").mkdir()
+    (dspath / "foo.nwb" / "zarr.json").write_text("{}")
+    with pytest.raises(InvalidPathError, match=r"foo\.nwb"):
+        download(
+            f"dandi://{text_dandiset.api.instance_id}/{text_dandiset.dandiset_id}",
+            tmp_path,
+            existing=DownloadExisting.OVERWRITE,
+            sync=True,
+        )
+    confirm_mock.assert_not_called()
+    assert (dspath / "file.txt").exists()
 
 
 def _prep_sync_delete_two_assets(

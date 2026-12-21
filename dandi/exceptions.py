@@ -7,6 +7,8 @@ failures, and version incompatibilities.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import requests
 from semantic_version import Version
 
@@ -83,6 +85,18 @@ class SchemaVersionError(Exception):
 
 class UnknownAssetError(ValueError):
     pass
+
+
+class InvalidPathError(ValueError):
+    """A path may not be used as it is named or placed"""
+
+    def __init__(self, path: str | Path, reason: str) -> None:
+        super().__init__(path, reason)
+        self.path = path
+        self.reason = reason
+
+    def __str__(self) -> str:
+        return f"{self.path}: {self.reason}"
 
 
 class HTTP404Error(requests.HTTPError):

@@ -42,7 +42,12 @@ from ..dandiapi import (
 )
 from ..dandiset import Dandiset
 from ..download import download
-from ..exceptions import BulkDeleteUnsupportedError, NotFoundError, UploadError
+from ..exceptions import (
+    BulkDeleteUnsupportedError,
+    InvalidPathError,
+    NotFoundError,
+    UploadError,
+)
 from ..files import LocalFileAsset
 from ..files import zarr as zarr_files
 from ..files.zarr import ZarrAsset, _is_published_zarr
@@ -544,6 +549,23 @@ def test_upload_invalid_metadata(
         new_dandiset.upload()
     with pytest.raises(NotFoundError):
         new_dandiset.dandiset.get_asset_by_path("broken.nwb")
+
+
+@pytest.mark.ai_generated
+def test_upload_nwb_directory(new_dandiset: SampleDandiset, simple2_nwb: Path) -> None:
+    """A directory named like an NWB file is an error only among the paths to
+    upload"""
+    (new_dandiset.dspath / "scratch" / "foo.nwb").mkdir(parents=True)
+    (new_dandiset.dspath / "scratch" / "foo.nwb" / "zarr.json").write_text("{}")
+    (new_dandiset.dspath / "sub-mouse001").mkdir()
+    nwb = new_dandiset.dspath / "sub-mouse001" / "sub-mouse001.nwb"
+    copyfile(simple2_nwb, nwb)
+    new_dandiset.upload(paths=[nwb.parent])
+    assert [a.path for a in new_dandiset.dandiset.get_assets()] == [
+        "sub-mouse001/sub-mouse001.nwb"
+    ]
+    with pytest.raises(InvalidPathError, match=r"scratch[/\\]foo\.nwb"):
+        new_dandiset.upload()
 
 
 def test_upload_zarr(new_dandiset: SampleDandiset) -> None:

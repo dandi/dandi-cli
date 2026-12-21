@@ -1,7 +1,7 @@
 """Classes/utilities for support of a dandiset"""
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 import os.path
 from pathlib import Path, PurePath, PurePosixPath
@@ -11,6 +11,7 @@ from dandischema.models import get_schema_version
 
 from . import get_logger
 from .consts import dandiset_metadata_file
+from .exceptions import InvalidPathError
 from .files import DandisetMetadataFile, LocalAsset, dandi_file, find_dandi_files
 from .utils import find_parent_directory_containing, under_paths, yaml_dump, yaml_load
 
@@ -157,10 +158,15 @@ class Dandiset:
             )
         return id_
 
-    def assets(self, allow_all: bool = False) -> AssetView:
+    def assets(
+        self,
+        allow_all: bool = False,
+        onerror: Callable[[InvalidPathError], None] | None = None,
+    ) -> AssetView:
+        """The assets in the Dandiset; ``onerror`` is as for `find_dandi_files()`"""
         data = {}
         for df in find_dandi_files(
-            self.path, dandiset_path=self.path, allow_all=allow_all
+            self.path, dandiset_path=self.path, allow_all=allow_all, onerror=onerror
         ):
             if isinstance(df, DandisetMetadataFile):
                 continue

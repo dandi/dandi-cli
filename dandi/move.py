@@ -462,6 +462,8 @@ class LocalMover(LocalizedMover):
             root,
             dandiset_path=self.dandiset_path,
             allow_all=True,
+            # Those among the paths to move are an error in get_path()
+            onerror=lgr.debug,
         ):
             if isinstance(df, DandisetMetadataFile):
                 continue

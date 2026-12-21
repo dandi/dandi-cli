@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from bisect import bisect
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 import datetime
 from email.utils import parsedate_to_datetime
 from enum import Enum
@@ -36,7 +36,7 @@ from yarl import URL
 
 from . import __version__, get_logger
 from .consts import DandiInstance, known_instances, known_instances_rev
-from .exceptions import BadCliVersionError, CliVersionTooOldError
+from .exceptions import BadCliVersionError, CliVersionTooOldError, InvalidPathError
 
 AnyPath = Union[str, Path]
 
@@ -261,6 +261,7 @@ def find_files(
     exclude_datalad: bool = False,
     dirs: bool = False,
     dirs_avoid: str | None = None,
+    error_check: Callable[[str], None] | None = None,
 ) -> Iterator[str]:
     """Generator to find files matching regex
 
@@ -285,6 +286,10 @@ def find_files(
     dirs_avoid: string, optional
       Regex for directories to not rercurse under (they might still be reported
       if `dirs=True`)
+    error_check: callable, optional
+      Called with each of `paths` and each path considered under them, whether
+      or not it matches `regex`, to raise (e.g. `InvalidPathError`) for those
+      that are an error
     """
 
     def exclude_path(path: str) -> bool:
@@ -314,14 +319,17 @@ def find_files(
                     exclude_datalad=exclude_datalad,
                     dirs=dirs,
                     dirs_avoid=dirs_avoid,
+                    error_check=error_check,
                 )
-            elif good_file(str(path)):
-                yield str(path)
             else:
-                # Provided path didn't match regex, thus excluded
-                pass
+                if error_check is not None:
+                    error_check(str(path))
+                if good_file(str(path)):
+                    yield str(path)
         return
-    elif op.isfile(paths):
+    if error_check is not None:
+        error_check(str(paths))
+    if op.isfile(paths):
         if good_file(str(paths)):
             yield str(paths)
         return
@@ -340,15 +348,29 @@ def find_files(
                     dirs_avoid and re.search(dirs_avoid, dirnames[i])
                 ):
                     del dirnames[i]
+        if error_check is not None:
+            for name in dirnames + filenames:
+                error_check(op.join(dirpath, name))
         strpaths = [op.join(dirpath, name) for name in names]
         for p in filter(re.compile(regex).search, strpaths):
             if not exclude_path(p):
                 if op.islink(p) and op.isdir(p):
                     lgr.warning(
-                        "%s: Ignoring unsupported symbolic link to directory", path
+                        "%s: Ignoring unsupported symbolic link to directory", p
                     )
                 else:
                     yield p
+
+
+def error_on_nwb_directory(path: AnyPath) -> None:
+    """Raise `InvalidPathError` if ``path`` is a directory named like an NWB
+    file (:file:`*.nwb`); for use as the ``error_check`` of `find_files()`"""
+    if Path(path).suffix == ".nwb" and op.isdir(path):
+        raise InvalidPathError(
+            path,
+            "directory named like an NWB file (*.nwb); an NWB file stored as"
+            " Zarr must be named *.nwb.zarr",
+        )
 
 
 def list_paths(

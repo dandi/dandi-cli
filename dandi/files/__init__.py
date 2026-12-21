@@ -12,7 +12,7 @@ files that can be uploaded as assets to DANDI Archive.
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 import errno
 import os.path
 from pathlib import Path
@@ -23,7 +23,7 @@ from dandi.consts import (
     BIDS_IGNORE_FILE,
     dandiset_metadata_file,
 )
-from dandi.exceptions import UnknownAssetError
+from dandi.exceptions import InvalidPathError, UnknownAssetError
 
 from ._private import BIDSFileFactory, DandiFileFactory
 from .bases import (
@@ -79,6 +79,7 @@ def find_dandi_files(
     dandiset_path: str | Path | None = None,
     allow_all: bool = False,
     include_metadata: bool = False,
+    onerror: Callable[[InvalidPathError], None] | None = None,
 ) -> Iterator[DandiFile]:
     """
     Yield all DANDI files at or under the paths in ``paths`` (which may be
@@ -115,6 +116,11 @@ def find_dandi_files(
         If true, the Dandiset's :file:`dandiset.yaml` file is returned as a
         `DandisetMetadataFile` instance.  If false, it is not returned at all
         (unless ``allow_all`` is true).
+    :param onerror:
+        As for `os.walk()`, a function to call with the `InvalidPathError` of
+        a directory that may not be used as it is named (:file:`*.nwb`), which
+        is then skipped along with its contents.  By default the error is
+        raised.
     """
 
     # A pair of each file or directory being considered plus the most recent
@@ -150,9 +156,13 @@ def find_dandi_files(
                     bidsdd = bids
                     bids_roots.append(p)
                 path_queue.extend((q, bidsdd) for q in p.iterdir())
-            elif any(p.iterdir()):
+            elif p.suffix == ".nwb" or any(p.iterdir()):
                 try:
                     df = dandi_file(p, dandiset_path, bids_dataset_description=bidsdd)
+                except InvalidPathError as e:
+                    if onerror is None:
+                        raise
+                    onerror(e)
                 except UnknownAssetError:
                     # The directory does not have a recognized file extension
                     # (ie., it's not a Zarr or any other directory asset type

@@ -15,11 +15,12 @@ from semantic_version import Version
 from .skip import mark
 from .. import __version__
 from ..consts import DandiInstance, known_instances
-from ..exceptions import BadCliVersionError, CliVersionTooOldError
+from ..exceptions import BadCliVersionError, CliVersionTooOldError, InvalidPathError
 from ..utils import (
     _get_instance,
     ensure_datetime,
     ensure_strtime,
+    error_on_nwb_directory,
     find_files,
     flatten,
     flattened,
@@ -64,6 +65,35 @@ def test_find_files() -> None:
         assert op.basename(f).startswith("test_")
 
     # TODO: more tests
+
+
+@pytest.mark.ai_generated
+def test_find_files_error_check(tmp_path: Path) -> None:
+    """``error_check`` is called with the given paths and those under them"""
+    (tmp_path / "sub" / "c.nwb").mkdir(parents=True)
+    (tmp_path / "sub" / "c.nwb" / "zarr.json").touch()
+    (tmp_path / "sub" / "b.nwb").touch()
+    (tmp_path / "d.txt").touch()
+    seen: list[str] = []
+    found = list(
+        find_files(r"\.nwb\Z", [tmp_path, tmp_path / "d.txt"], error_check=seen.append)
+    )
+    assert found == [str(tmp_path / "sub" / "b.nwb")]
+    assert sorted(op.relpath(p, tmp_path) for p in seen) == sorted(
+        [
+            ".",
+            "d.txt",
+            "d.txt",
+            "sub",
+            op.join("sub", "b.nwb"),
+            op.join("sub", "c.nwb"),
+            op.join("sub", "c.nwb", "zarr.json"),
+        ]
+    )
+    for given in (tmp_path, [tmp_path / "sub" / "c.nwb"], f"{tmp_path}/sub/c.nwb/"):
+        with pytest.raises(InvalidPathError, match=r"c\.nwb/?: directory named like"):
+            list(find_files(r"\.nwb\Z", given, error_check=error_on_nwb_directory))
+    error_on_nwb_directory(tmp_path / "sub" / "b.nwb")
 
 
 def test_find_files_dotfiles(tmp_path: Path) -> None:

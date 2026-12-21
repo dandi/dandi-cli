@@ -38,7 +38,12 @@ from .consts import (
 )
 from .dandiapi import DandiAPIClient, RemoteAsset
 from .dandiset import AssetView, Dandiset
-from .exceptions import NotFoundError, UploadError, UploadValidationError
+from .exceptions import (
+    InvalidPathError,
+    NotFoundError,
+    UploadError,
+    UploadValidationError,
+)
 from .files import (
     DandiFile,
     DandisetMetadataFile,
@@ -277,7 +282,13 @@ def upload(
         # DO NOT FACTOR OUT THIS VARIABLE!  It stores any
         # BIDSDatasetDescriptionAsset instances for the Dandiset, which need to
         # remain alive until we're done working with all BIDS assets.
-        assets = dandiset.assets(allow_all=True)
+        # The whole Dandiset is scanned, but only the paths to upload must be
+        # valid
+        invalid: list[InvalidPathError] = []
+        assets = dandiset.assets(allow_all=True, onerror=invalid.append)
+        for e in invalid:
+            if any(Path(e.path).is_relative_to(p) for p in paths):
+                raise e
         selected, omitted_paths = _partition_upload_assets(
             assets,
             [PurePosixPath(Path(p).relative_to(dandiset.path)) for p in paths],
