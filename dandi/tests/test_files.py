@@ -5,6 +5,7 @@ import json
 from operator import attrgetter
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -12,11 +13,11 @@ from typing import Any
 from unittest.mock import ANY
 import warnings
 
-import dandischema.models
 from dandischema.models import BareAsset, get_schema_version
 import h5py
 import numpy as np
 from packaging.version import Version
+import pydantic
 import pytest
 import zarr
 
@@ -1475,24 +1476,19 @@ def test_nwb_directory_path_error_message(
 
 
 @pytest.mark.ai_generated
-@pytest.mark.skipif(
-    not hasattr(dandischema.models, "ASSET_PATH_PATTERN"),
-    reason="dandischema does not yet forbid *.nwb directories in asset paths",
-)
-def test_validate_asset_in_nwb_directory(tmp_path: Path) -> None:
-    (tmp_path / dandiset_metadata_file).write_text("identifier: '000027'\n")
-    nwb_dir = tmp_path / "sub-01" / "sub-01_ecephys.nwb"
-    nwb_dir.mkdir(parents=True)
-    (nwb_dir / "data.bin").write_bytes(b"x")
-    (asset,) = [
-        f
-        for f in find_dandi_files(tmp_path, dandiset_path=tmp_path, allow_all=True)
-        if isinstance(f, GenericAsset)
-    ]
-    (error,) = [
-        e
-        for e in asset.get_validation_errors()
-        if e.id == "dandischema.string_pattern_mismatch.path"
-    ]
-    assert error.message is not None
-    assert "directory named *.nwb" in error.message
+def test_nwb_directory_path_error_message_from_pydantic(tmp_path: Path) -> None:
+    """The message is replaced for an error as pydantic itself reports it."""
+
+    class PathModel(pydantic.BaseModel):
+        # Same constraint as dandischema's (dandi/dandi-schema#466)
+        path: str = pydantic.Field(pattern=re.compile(r"^(?!.*\.nwb/).*$"))
+
+    PathModel(path="sub-01/sub-01_ecephys.nwb.zarr/0")
+    with pytest.raises(pydantic.ValidationError) as excinfo:
+        PathModel(path="sub-01/sub-01_ecephys.nwb/data.bin")
+    (result,) = _pydantic_errors_to_validation_results(
+        excinfo.value, tmp_path, Scope.FILE
+    )
+    assert result.id == "dandischema.string_pattern_mismatch.path"
+    assert result.message is not None
+    assert "directory named *.nwb" in result.message
