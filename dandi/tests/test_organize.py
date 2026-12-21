@@ -4,6 +4,7 @@ import logging
 import os
 import os.path as op
 from pathlib import Path
+import re
 from typing import Any, NoReturn
 
 from click.testing import CliRunner
@@ -14,7 +15,6 @@ import ruamel.yaml
 from .xfail import mark_xfail_windows_python313_posixsubprocess
 from ..cli.cmd_organize import organize
 from ..consts import dandiset_metadata_file
-from ..exceptions import InvalidPathError
 from ..organize import (
     MAX_METADATA_ERRORS_SHOWN,
     CopyMode,
@@ -25,9 +25,9 @@ from ..organize import (
     detect_link_type,
     format_metadata_load_failures,
     get_obj_id,
+    populate_dataset_yml,
+    validate_organized_path,
 )
-from ..organize import organize as organize_func
-from ..organize import populate_dataset_yml, validate_organized_path
 from ..pynwb_utils import _get_image_series, copy_nwb_file, get_object_id
 from ..utils import find_files, list_paths, on_windows, yaml_load
 
@@ -622,5 +622,7 @@ def test_organize_nwb_directory(
     (tmp_path / "sub" / "c.nwb").mkdir(parents=True)
     (tmp_path / "sub" / "c.nwb" / "zarr.json").write_text("{}")
     monkeypatch.chdir(tmp_path)
-    with pytest.raises(InvalidPathError, match=r"c\.nwb/?: directory named like"):
-        organize_func([given], dandiset_path=str(tmp_path / "out"))
+    r = CliRunner().invoke(organize, [given, "-d", str(tmp_path / "out")])
+    assert r.exit_code != 0
+    assert re.search(r"c\.nwb/?: directory named like", r.output)
+    assert "*.nwb.zarr" in r.output

@@ -566,6 +566,11 @@ def test_upload_nwb_directory(new_dandiset: SampleDandiset, simple2_nwb: Path) -
     ]
     with pytest.raises(InvalidPathError, match=r"scratch[/\\]foo\.nwb"):
         new_dandiset.upload()
+    # As is a path inside it, which the scan skipped along with it
+    with pytest.raises(InvalidPathError, match=r"scratch[/\\]foo\.nwb"):
+        new_dandiset.upload(
+            paths=[new_dandiset.dspath / "scratch" / "foo.nwb" / "zarr.json"]
+        )
 
 
 def test_upload_zarr(new_dandiset: SampleDandiset) -> None:

@@ -11,6 +11,10 @@ Validate files for data standards compliance.
 
 Exits with non-zero exit code if any file is not compliant.
 
+A directory named like an NWB file (:file:`*.nwb`) among the paths to validate
+is reported as ``DANDI.INVALID_PATH`` and not validated: NWB files stored as
+Zarr must be named :file:`*.nwb.zarr`.
+
 Validating Zarr assets requires zarr-python 3 and zarr-metadata, which the
 ``zarr`` extra installs (``pip install "dandi[zarr]"``).  Without them, each
 Zarr asset is reported with ``dandi_zarr.zarr_python_required``.

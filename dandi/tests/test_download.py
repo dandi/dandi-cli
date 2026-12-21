@@ -520,6 +520,14 @@ def test_download_sync_nwb_directory(
         )
     confirm_mock.assert_not_called()
     assert (dspath / "file.txt").exists()
+    # It is no error for a URL that does not cover it
+    download(
+        f"dandi://{text_dandiset.api.instance_id}/{text_dandiset.dandiset_id}/subdir1/",
+        dspath,
+        existing=DownloadExisting.OVERWRITE,
+        sync=True,
+    )
+    assert (dspath / "foo.nwb" / "zarr.json").exists()
 
 
 def _prep_sync_delete_two_assets(

@@ -30,6 +30,9 @@ current directory recursively (using paths relative to the current directory,
 if in a subdirectory of a Dandiset); if a path matches, the matching portion is
 replaced with the replacement string, after expanding any backreferences.
 
+A local directory named like an NWB file (:file:`*.nwb`) among the paths to
+move is an error: NWB files stored as Zarr must be named :file:`*.nwb.zarr`.
+
 .. _Python regular expression: https://docs.python.org/3/library/re.html
                                #regular-expression-syntax
 

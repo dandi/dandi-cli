@@ -163,7 +163,12 @@ class Dandiset:
         allow_all: bool = False,
         onerror: Callable[[InvalidPathError], None] | None = None,
     ) -> AssetView:
-        """The assets in the Dandiset; ``onerror`` is as for `find_dandi_files()`"""
+        """
+        The assets in the Dandiset; ``onerror`` is as for `find_dandi_files()`
+
+        .. versionchanged:: 0.87.0
+            The ``onerror`` argument was added.
+        """
         data = {}
         for df in find_dandi_files(
             self.path, dandiset_path=self.path, allow_all=allow_all, onerror=onerror

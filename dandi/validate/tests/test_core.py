@@ -74,6 +74,29 @@ def test_validate_just_dandiset_yaml(tmp_path: Path) -> None:
     assert list(validate(tmp_path)) == []
 
 
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("given", [".", "sub/foo.nwb"])
+def test_validate_nwb_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, given: str
+) -> None:
+    """A directory named like an NWB file is reported, and the other files
+    are still validated"""
+    (tmp_path / dandiset_metadata_file).write_text("{}\n")
+    (tmp_path / "sub" / "foo.nwb").mkdir(parents=True)
+    (tmp_path / "sub" / "foo.nwb" / "zarr.json").write_text("{}")
+    (tmp_path / "sub" / "bad.nwb").write_text("not an NWB file\n")
+    monkeypatch.chdir(tmp_path)
+    results = list(validate(given))
+    (invalid,) = [r for r in results if r.id == "DANDI.INVALID_PATH"]
+    assert invalid.severity is Severity.ERROR
+    assert invalid.scope is Scope.FOLDER
+    assert invalid.path == tmp_path / "sub" / "foo.nwb"
+    assert invalid.dandiset_path == tmp_path
+    assert invalid.message is not None and "*.nwb.zarr" in invalid.message
+    # The unreadable NWB file is validated when the Dandiset is what is given
+    assert any(r.id != "DANDI.INVALID_PATH" for r in results) == (given == ".")
+
+
 @pytest.mark.parametrize("dataset", BIDS_TESTDATA_SELECTION)
 def test_validate_bids(
     bids_examples: Path, tmp_path: Path, dataset: str, monkeypatch: pytest.MonkeyPatch

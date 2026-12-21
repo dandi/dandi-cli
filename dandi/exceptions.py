@@ -88,7 +88,11 @@ class UnknownAssetError(ValueError):
 
 
 class InvalidPathError(ValueError):
-    """A path may not be used as it is named or placed"""
+    """
+    A path may not be used as it is named or placed
+
+    .. versionadded:: 0.87.0
+    """
 
     def __init__(self, path: str | Path, reason: str) -> None:
         super().__init__(path, reason)

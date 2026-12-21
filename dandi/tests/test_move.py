@@ -783,6 +783,14 @@ def test_move_local_nwb_directory(
     assert (tmp_path / "sub-1" / "b.txt").exists()
     with pytest.raises(InvalidPathError, match=r"foo\.nwb"):
         move("foo.nwb", dest="sub-1/", work_on=MoveWorkOn.LOCAL, devel_debug=True)
+    # As is a path inside it
+    with pytest.raises(InvalidPathError, match=r"foo\.nwb"):
+        move(
+            "foo.nwb/zarr.json",
+            dest="sub-1/",
+            work_on=MoveWorkOn.LOCAL,
+            devel_debug=True,
+        )
     assert (tmp_path / "foo.nwb" / "zarr.json").exists()
 
 

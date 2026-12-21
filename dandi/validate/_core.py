@@ -26,6 +26,7 @@ from ._types import (
     Validator,
 )
 from ..consts import dandiset_metadata_file
+from ..exceptions import InvalidPathError
 from ..files import find_dandi_files
 from ..utils import find_parent_directory_containing
 
@@ -210,8 +211,12 @@ def validate(
                 path=Path(p),
                 message="Path is not inside a Dandiset",
             )
+        invalid: list[InvalidPathError] = []
         for df in find_dandi_files(
-            p, dandiset_path=dandiset_path, allow_all=allow_any_path
+            p,
+            dandiset_path=dandiset_path,
+            allow_all=allow_any_path,
+            onerror=invalid.append,
         ):
             # Handle broken symlinks (missing file content)
             if _is_broken_symlink(df.filepath):
@@ -250,6 +255,17 @@ def validate(
                     df_results.append(r)
                     df_result_ids.add(r_id)
                     yield r
+        # What `find_dandi_files()` skipped as it may not be used
+        for e in invalid:
+            yield ValidationResult(
+                id="DANDI.INVALID_PATH",
+                origin=ORIGIN_VALIDATION_DANDI_LAYOUT,
+                severity=Severity.ERROR,
+                scope=Scope.FOLDER if os.path.isdir(e.path) else Scope.FILE,
+                path=Path(e.path),
+                dandiset_path=None if dandiset_path is None else Path(dandiset_path),
+                message=e.reason,
+            )
 
 
 def _handle_missing_content(

@@ -279,15 +279,20 @@ def upload(
         if not paths:
             paths = [dandiset.path]
 
-        # DO NOT FACTOR OUT THIS VARIABLE!  It stores any
-        # BIDSDatasetDescriptionAsset instances for the Dandiset, which need to
-        # remain alive until we're done working with all BIDS assets.
         # The whole Dandiset is scanned, but only the paths to upload must be
         # valid
         invalid: list[InvalidPathError] = []
+        # DO NOT FACTOR OUT THIS VARIABLE!  It stores any
+        # BIDSDatasetDescriptionAsset instances for the Dandiset, which need to
+        # remain alive until we're done working with all BIDS assets.
         assets = dandiset.assets(allow_all=True, onerror=invalid.append)
         for e in invalid:
-            if any(Path(e.path).is_relative_to(p) for p in paths):
+            # An invalid directory is skipped with all that it holds, so a
+            # path to upload inside it is as much an error as one holding it
+            if any(
+                Path(e.path).is_relative_to(p) or Path(p).is_relative_to(e.path)
+                for p in paths
+            ):
                 raise e
         selected, omitted_paths = _partition_upload_assets(
             assets,

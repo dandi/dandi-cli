@@ -31,6 +31,7 @@ from .dandiset import Dandiset
 from .exceptions import NotFoundError
 from .files import DandisetMetadataFile, LocalAsset, find_dandi_files
 from .support import pyout as pyouts
+from .utils import error_on_nwb_directory
 
 lgr = get_logger()
 
@@ -487,6 +488,13 @@ class LocalMover(LocalizedMover):
                 f"No asset at local path {path!r}. "
                 "Verify the path is correct and the file exists locally."
             )
+        if is_src:
+            # get_assets() skips an invalid directory with all that it holds,
+            # so a path inside one is as much an error as the directory
+            for parent in p.parents:
+                if not parent.is_relative_to(self.dandiset_path):
+                    break
+                error_on_nwb_directory(parent)
         if p.is_dir():
             if is_src:
                 if p == self.dandiset_path / self.subpath:

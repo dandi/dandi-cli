@@ -54,7 +54,7 @@ from .dandiarchive import (
     parse_dandi_url,
 )
 from .dandiset import Dandiset
-from .exceptions import NotFoundError
+from .exceptions import InvalidPathError, NotFoundError
 from .files import LocalAsset, find_dandi_files
 from .support import pyout as pyouts
 from .support.iterators import IteratorWithAggregation
@@ -472,8 +472,14 @@ class Downloader:
         if isinstance(self.url, SingleAssetURL):
             return []
         to_delete = []
+        # The whole of `output_path` is scanned, but only what the URL covers
+        # must be valid
+        invalid: list[InvalidPathError] = []
         for df in find_dandi_files(
-            self.output_path, dandiset_path=self.output_path, allow_all=True
+            self.output_path,
+            dandiset_path=self.output_path,
+            allow_all=True,
+            onerror=invalid.append,
         ):
             if not isinstance(df, LocalAsset):
                 continue
@@ -482,6 +488,13 @@ class Downloader:
                 and df.path not in self.asset_download_paths
             ):
                 to_delete.append(df.filepath)
+        for e in invalid:
+            path = Path(e.path).relative_to(self.output_path).as_posix()
+            # The directory is skipped with all that it holds, so it is an
+            # error if the URL covers it (as a file) or what it holds (as a
+            # folder)
+            if any(self.url.is_under_download_path(q) for q in (path, f"{path}/")):
+                raise e
         return to_delete
 
 

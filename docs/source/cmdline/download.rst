@@ -70,6 +70,10 @@ Options
     asset: a partial download of a Zarr leaves out entries that are on the
     server, which ``--sync`` would then delete locally.
 
+    A local directory named like an NWB file (:file:`*.nwb`) where the URL
+    downloads to is an error: NWB files stored as Zarr must be named
+    :file:`*.nwb.zarr`.
+
 .. option:: --zarr FILTER
 
     Only download the entries of Zarr assets that match the given filter.  The

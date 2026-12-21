@@ -103,6 +103,11 @@ def find_dandi_files(
         `dandi.files.bids`.  Otherwise it is regular DANDI layout, and a warning
         says why.
 
+    .. versionchanged:: 0.87.0
+        A directory named like an NWB file (:file:`*.nwb`) raises
+        `InvalidPathError` instead of being traversed.  The ``onerror``
+        argument was added.
+
     :param dandiset_path:
         The path to the root of the Dandiset in which the paths are located.
         All paths in ``paths`` must be equal to or subpaths of
@@ -218,7 +223,12 @@ def dandi_file(
 
     If ``filepath`` is a directory, it must be of a type represented by a
     `LocalDirectoryAsset` subclass; otherwise, an `UnknownAssetError` exception
-    will be raised.
+    will be raised, or an `InvalidPathError` (which is not an
+    `UnknownAssetError`) if it is named like an NWB file (:file:`*.nwb`).
+
+    .. versionchanged:: 0.87.0
+        A directory named :file:`*.nwb` raises `InvalidPathError`, no longer
+        `UnknownAssetError`.
 
     A regular file named :file:`dandiset.yaml` will only be represented by a
     `DandisetMetadataFile` instance if it is at the root of the Dandiset.

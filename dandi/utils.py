@@ -290,6 +290,9 @@ def find_files(
       Called with each of `paths` and each path considered under them, whether
       or not it matches `regex`, to raise (e.g. `InvalidPathError`) for those
       that are an error
+
+    .. versionchanged:: 0.87.0
+        The ``error_check`` argument was added.
     """
 
     def exclude_path(path: str) -> bool:
@@ -364,7 +367,10 @@ def find_files(
 
 def error_on_nwb_directory(path: AnyPath) -> None:
     """Raise `InvalidPathError` if ``path`` is a directory named like an NWB
-    file (:file:`*.nwb`); for use as the ``error_check`` of `find_files()`"""
+    file (:file:`*.nwb`); for use as the ``error_check`` of `find_files()`
+
+    .. versionadded:: 0.87.0
+    """
     if Path(path).suffix == ".nwb" and op.isdir(path):
         raise InvalidPathError(
             path,
