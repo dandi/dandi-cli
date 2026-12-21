@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 import re
 from types import SimpleNamespace
@@ -14,13 +15,20 @@ import pytest
 from pytest_mock import MockerFixture
 
 from ..pynwb_utils import (
+    _get_pynwb_metadata,
     _rename_pose_estimation_original_videos,
     _sanitize_nwb_version,
+    get_neurodata_types,
     get_nwb_extensions,
     get_nwb_hed_versions,
+    get_nwb_version,
+    get_nwb_zarr_reading_problem,
+    get_object_id,
+    is_nwb_zarr,
     nwb_has_external_links,
     rename_nwb_external_files,
 )
+from ..pynwb_utils import validate as pynwb_validate
 
 
 def test_pynwb_io(simple1_nwb: Path) -> None:
@@ -302,6 +310,32 @@ def test_get_nwb_hed_versions(
 
 
 @pytest.mark.ai_generated
+def test_get_nwb_hed_versions_zarr(tmp_path: Path) -> None:
+    """HED schema versions are read from an NWB file stored as Zarr."""
+    path = tmp_path / "test.nwb.zarr"
+    assert get_nwb_hed_versions(tmp_path) == []
+    for group, attributes in [
+        ("", {}),
+        ("general", {}),
+        (
+            "general/hed_schema",
+            {
+                "namespace": "ndx-hed",
+                "neurodata_type": "HedLabMetaData",
+                "hed_schema_version": "8.4.0,score_2.1.0",
+            },
+        ),
+    ]:
+        (path / group).mkdir(parents=True, exist_ok=True)
+        (path / group / "zarr.json").write_text(
+            json.dumps(
+                {"zarr_format": 3, "node_type": "group", "attributes": attributes}
+            )
+        )
+    assert get_nwb_hed_versions(path) == ["8.4.0", "score_2.1.0"]
+
+
+@pytest.mark.ai_generated
 def test_get_nwb_hed_versions_none(tmp_path: Path) -> None:
     """Files without ndx-hed HedLabMetaData declare no HED versions."""
     h5path = tmp_path / "test.nwb"
@@ -311,3 +345,17 @@ def test_get_nwb_hed_versions_none(tmp_path: Path) -> None:
     with h5py.File(h5path, "a") as f:
         f.create_group("general/devices")
     assert get_nwb_hed_versions(h5path) == []
+
+
+@pytest.mark.ai_generated
+def test_nwb_zarr(simple2_nwb_zarr: Path) -> None:
+    """NWB files stored as Zarr are read like those in HDF5"""
+    assert is_nwb_zarr(simple2_nwb_zarr)
+    assert get_nwb_zarr_reading_problem(simple2_nwb_zarr) is None
+    assert get_nwb_version(simple2_nwb_zarr)
+    assert re.fullmatch(r"[0-9a-f-]{36}", get_object_id(simple2_nwb_zarr))
+    assert "Subject" in get_neurodata_types(simple2_nwb_zarr)
+    assert get_nwb_extensions(simple2_nwb_zarr) == {}
+    assert not nwb_has_external_links(simple2_nwb_zarr)
+    assert _get_pynwb_metadata(simple2_nwb_zarr)["subject_id"] == "mouse001"
+    assert pynwb_validate(simple2_nwb_zarr) == []

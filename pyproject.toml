@@ -136,6 +136,10 @@ zarr = [
     "zarr >= 3.4.1, < 4; python_version >= '3.12'",
     # 0.x APIs are unstable, pin to minor version
     "zarr-metadata ~= 0.6.0",
+    # To read *.nwb.zarr; on Python 3.11 they are validated only as Zarr
+    "hdmf-zarr >= 0.14.0 ; python_version >= '3.12'",
+    # pynwb.read_nwb() reads Zarr v2 as well as v3 from 4.3.0 on
+    "pynwb >= 4.3.0 ; python_version >= '3.12'",
 ]
 all = [
     "dandi[extensions]",
@@ -236,8 +240,10 @@ module = [
     "fsspec.*",
     "h5py.*",
     "hdmf.*",
+    "hdmf_zarr.*",
     "joblib.*",
     "keyrings.alt.*",
+    "numcodecs.*",
     "nwbinspector.*",
     "pynwb.*",
     "pyout.*",

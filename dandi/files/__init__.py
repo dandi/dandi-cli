@@ -102,6 +102,10 @@ def find_dandi_files(
         `dandi.files.bids`.  Otherwise it is regular DANDI layout, and a warning
         says why.
 
+    A directory named :file:`*.nwb.zarr` is an NWB file stored as Zarr (a
+    `ZarrAsset` whose metadata is extracted from the NWB file, which is
+    validated as well).  Symbolic links to directories are ignored.
+
     :param dandiset_path:
         The path to the root of the Dandiset in which the paths are located.
         All paths in ``paths`` must be equal to or subpaths of

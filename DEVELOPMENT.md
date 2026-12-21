@@ -202,7 +202,8 @@ dandi/
 - `ParsedDandiURL` (`dandiarchive.py`) — abstract base for URL parsing;
   subclasses `DandisetURL`, `SingleAssetURL`, `AssetItemURL`, `AssetDirURL`
 - `DandiFile` (`files/bases.py`) — abstract base for all file types;
-  subclasses `NWBAsset`, `ZarrAsset`, `GenericAsset`, `VideoAsset`
+  subclasses `NWBAsset`, `ZarrAsset` (also NWB files stored as Zarr,
+  `*.nwb.zarr`), `GenericAsset`, `VideoAsset`
 - `ValidationResult` (`validate/_types.py`) — Pydantic model: origin,
   severity, scope, message, paths
 - `Dandiset` (`dandiset.py`) — local dandiset representation wrapping
