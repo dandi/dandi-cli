@@ -12,7 +12,8 @@ metadata from NWB files using PyNWB. Features include:
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import timedelta
 import inspect
 import json
@@ -27,6 +28,7 @@ import dandischema
 from fscacher import PersistentCache
 import h5py
 import hdmf
+from hdmf.backends.io import HDMFIO
 import numpy as np
 from packaging.version import InvalidVersion, Version
 import pynwb
@@ -178,27 +180,26 @@ def get_nwb_extensions(filepath: str | Path | Readable) -> dict[str, str]:
         found in the file's ``specifications`` group.  Empty dict if no
         extensions are present or the group does not exist.
     """
-    extensions: dict[str, str] = {}
+    namespaces: dict[str, list[str]] = {}
     with open_readable(filepath) as fp, h5py.File(fp, "r") as h5file:
-        specs = h5file.get("specifications")
-        if specs is None:
-            return extensions
-        for name in specs:
-            if name in _NWB_CORE_NAMESPACES:
-                continue
-            ns_group = specs[name]
-            if not isinstance(ns_group, h5py.Group) or not (versions := list(ns_group)):
-                continue
-            try:
-                extensions[name] = max(versions, key=Version)
-            except InvalidVersion:
-                lgr.debug(
-                    "Cannot parse versions %s of NWB extension %s, taking the "
-                    "lexicographically last",
-                    versions,
-                    name,
-                )
-                extensions[name] = max(versions)
+        if (specs := h5file.get("specifications")) is not None:
+            for name, ns_group in specs.items():
+                if isinstance(ns_group, h5py.Group):
+                    namespaces[name] = list(ns_group)
+    extensions: dict[str, str] = {}
+    for name, versions in namespaces.items():
+        if name in _NWB_CORE_NAMESPACES or not versions:
+            continue
+        try:
+            extensions[name] = max(versions, key=Version)
+        except InvalidVersion:
+            lgr.debug(
+                "Cannot parse versions %s of NWB extension %s, taking the "
+                "lexicographically last",
+                versions,
+                name,
+            )
+            extensions[name] = max(versions)
     return extensions
 
 
@@ -316,11 +317,34 @@ def _scan_neurodata_types(grp: h5py.File) -> list[tuple[Any, Any]]:
     return out
 
 
-def _get_pynwb_metadata(path: str | Path | Readable) -> dict[str, Any]:
-    out = {}
+@contextmanager
+def _open_nwb_io(path: str | Path | Readable) -> Iterator[HDMFIO]:
+    """Open an NWB file for reading with its cached namespaces"""
     with open_readable(path) as fp, h5py.File(fp, "r") as h5, NWBHDF5IO(
         file=h5, load_namespaces=True
     ) as io:
+        yield io
+
+
+def inspect_nwbfile(filepath: str | Path) -> Iterator[Any]:
+    """Inspect the NWB file at ``filepath`` with NWB Inspector and its DANDI
+    configuration, yielding its ``InspectorMessage``\\s"""
+    # Avoid heavy import by importing within function:
+    from nwbinspector import Importance
+    from nwbinspector import inspect_nwbfile as inspect_nwbfile_path
+    from nwbinspector import load_config
+
+    yield from inspect_nwbfile_path(
+        nwbfile_path=filepath,
+        skip_validate=True,
+        config=load_config(filepath_or_keyword="dandi"),
+        importance_threshold=Importance.BEST_PRACTICE_VIOLATION,
+    )
+
+
+def _get_pynwb_metadata(path: str | Path | Readable) -> dict[str, Any]:
+    out = {}
+    with _open_nwb_io(path) as io:
         nwb = io.read()
         for key in metadata_nwb_file_fields:
             value = getattr(nwb, key)
