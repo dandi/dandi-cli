@@ -4,8 +4,8 @@ import pytest
 from pytest_mock import MockerFixture
 
 from .test_files import mkpaths
-from ..dandiset import Dandiset
 from ..consts import SyncMode
+from ..dandiset import Dandiset
 from ..files import find_dandi_files
 from ..upload import _partition_upload_assets, upload
 
