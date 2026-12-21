@@ -39,8 +39,8 @@ from .consts import (
 from .dandiapi import DandiAPIClient, RemoteAsset
 from .dandiset import AssetView, Dandiset
 from .exceptions import (
+    InvalidPathError,
     NotFoundError,
-    NWBDirectoryError,
     UploadError,
     UploadValidationError,
 )
@@ -284,7 +284,7 @@ def upload(
         # remain alive until we're done working with all BIDS assets.
         # The whole Dandiset is scanned, but only the paths to upload must be
         # valid
-        invalid: list[NWBDirectoryError] = []
+        invalid: list[InvalidPathError] = []
         assets = dandiset.assets(allow_all=True, onerror=invalid.append)
         for e in invalid:
             if any(Path(e.path).is_relative_to(p) for p in paths):

@@ -53,7 +53,7 @@ from ..download import (
     _download_file,
     download,
 )
-from ..exceptions import NotFoundError, NWBDirectoryError
+from ..exceptions import InvalidPathError, NotFoundError
 from ..misctypes import Digest
 from ..support.digests import Digester
 from ..utils import list_paths, yaml_load
@@ -511,7 +511,7 @@ def test_download_sync_nwb_directory(
     dspath, confirm_mock = _prep_sync_download(mocker, text_dandiset, tmp_path, "yes")
     (dspath / "foo.nwb").mkdir()
     (dspath / "foo.nwb" / "zarr.json").write_text("{}")
-    with pytest.raises(NWBDirectoryError, match=r"foo\.nwb"):
+    with pytest.raises(InvalidPathError, match=r"foo\.nwb"):
         download(
             f"dandi://{text_dandiset.api.instance_id}/{text_dandiset.dandiset_id}",
             tmp_path,

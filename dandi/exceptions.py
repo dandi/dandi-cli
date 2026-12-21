@@ -87,21 +87,16 @@ class UnknownAssetError(ValueError):
     pass
 
 
-class NWBDirectoryError(UnknownAssetError):
-    """A directory is named like an NWB file (:file:`*.nwb`)
+class InvalidPathError(ValueError):
+    """A path may not be used as it is named or placed"""
 
-    An NWB file stored as Zarr must be named :file:`*.nwb.zarr` instead.
-    """
-
-    def __init__(self, path: str | Path) -> None:
-        super().__init__(path)
+    def __init__(self, path: str | Path, reason: str) -> None:
+        super().__init__(path, reason)
         self.path = path
+        self.reason = reason
 
     def __str__(self) -> str:
-        return (
-            f"{self.path}: directory named like an NWB file (*.nwb); an NWB file"
-            " stored as Zarr must be named *.nwb.zarr"
-        )
+        return f"{self.path}: {self.reason}"
 
 
 class HTTP404Error(requests.HTTPError):

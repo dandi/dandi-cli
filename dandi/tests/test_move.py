@@ -9,7 +9,7 @@ import pytest
 from .fixtures import SampleDandiset
 from ..consts import dandiset_metadata_file
 from ..dandiapi import RemoteAsset
-from ..exceptions import NotFoundError, NWBDirectoryError
+from ..exceptions import InvalidPathError, NotFoundError
 from ..move import AssetMismatchError, MoveExisting, MoveWorkOn, move
 
 
@@ -781,7 +781,7 @@ def test_move_local_nwb_directory(
     monkeypatch.chdir(tmp_path)
     move("sub-1/a.txt", dest="sub-1/b.txt", work_on=MoveWorkOn.LOCAL, devel_debug=True)
     assert (tmp_path / "sub-1" / "b.txt").exists()
-    with pytest.raises(NWBDirectoryError, match=r"foo\.nwb"):
+    with pytest.raises(InvalidPathError, match=r"foo\.nwb"):
         move("foo.nwb", dest="sub-1/", work_on=MoveWorkOn.LOCAL, devel_debug=True)
     assert (tmp_path / "foo.nwb" / "zarr.json").exists()
 
