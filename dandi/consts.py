@@ -13,6 +13,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import Enum, StrEnum
 import os
+import re
 
 #: A list of metadata fields which dandi extracts from .nwb files.
 #: Additional fields (such as ``number_of_*``) might be added by
@@ -198,6 +199,12 @@ VIDEO_FILE_MODULES = ["processing", "acquisition"]
 IMAGE_FILE_EXTENSIONS = [".png", ".jpg", ".jpeg", ".gif"]
 
 ZARR_EXTENSIONS = [".ngff", ".zarr"]
+
+#: Extensions of NWB files
+NWB_EXTENSIONS = (".nwb",)
+
+#: Regular expression matching the paths of NWB files, for `find_files()`
+NWB_FILE_REGEX = rf"({'|'.join(map(re.escape, NWB_EXTENSIONS))})\Z"
 
 #: Extensions (compared case-insensitively) of HDF5-based files (such as NWB),
 #: which `RemoteReadableAsset.open()` reads with remfile

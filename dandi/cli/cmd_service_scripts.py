@@ -6,7 +6,6 @@ from datetime import datetime
 from difflib import unified_diff
 import json
 import os
-from pathlib import PurePosixPath
 import re
 from textwrap import indent
 from typing import Any, TypeVar
@@ -20,7 +19,7 @@ from packaging.version import Version
 from requests.auth import HTTPBasicAuth
 from requests.exceptions import HTTPError, RequestException
 
-from dandi.consts import known_instances
+from dandi.consts import NWB_EXTENSIONS, known_instances
 
 from .base import ChoiceList, instance_option, map_to_click_exceptions
 from .. import __version__, lgr
@@ -266,7 +265,7 @@ def reextract_metadata(url: str, diff: bool, when: str) -> None:
     current_schema_version = Version(DANDI_SCHEMA_VERSION)
     with parsed_url.navigate(authenticate=True, strict=True) as (_, _, assets):
         for asset in assets:
-            if PurePosixPath(asset.path).suffix.lower() != ".nwb":
+            if not asset.path.lower().endswith(NWB_EXTENSIONS):
                 lgr.info(
                     "Asset %s (%s) is not NWB; skipping", asset.identifier, asset.path
                 )
