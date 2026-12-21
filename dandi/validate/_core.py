@@ -9,7 +9,7 @@ This module provides validation functionality for dandisets, including:
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 import os
 from pathlib import Path
 from typing import Any
@@ -25,7 +25,7 @@ from ._types import (
     ValidationResult,
     Validator,
 )
-from ..consts import dandiset_metadata_file
+from ..consts import ZARR_EXTENSIONS, dandiset_metadata_file
 from ..files import find_dandi_files
 from ..utils import find_files, find_parent_directory_containing
 
@@ -210,13 +210,18 @@ def validate(
                 path=Path(p),
                 message="Path is not inside a Dandiset",
             )
-        # `find_dandi_files()` skips directories named like NWB files
-        for d in (
-            [p]
-            if p.endswith(".nwb")
-            else find_files(r"\.nwb\Z", p, dirs=True, dirs_avoid=r"\.nwb\Z")
-        ):
-            if os.path.isdir(d):
+        # `find_dandi_files()` skips directories named like NWB files.  Like
+        # it, do not look inside them or inside Zarrs.
+        if p.endswith(".nwb"):
+            nwb_dirs: Iterable[str] = [p]
+        elif p.endswith(tuple(ZARR_EXTENSIONS)):
+            nwb_dirs = []
+        else:
+            nwb_dirs = find_files(
+                r"\.nwb\Z", p, dirs=True, dirs_avoid=r"\.(nwb|ngff|zarr)\Z"
+            )
+        for d in nwb_dirs:
+            if os.path.isdir(d) and not os.path.islink(d):
                 yield ValidationResult(
                     id="DANDI.NWB_DIRECTORY",
                     origin=ORIGIN_VALIDATION_DANDI_LAYOUT,

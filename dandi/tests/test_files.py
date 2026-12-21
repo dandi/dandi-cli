@@ -143,6 +143,7 @@ def test_find_dandi_files(tmp_path: Path) -> None:
         "subdir/sample03.nwb",
         "subdir/sample04.zarr/inner2.nwb",
         "subdir/sample04.zarr/baz",
+        "subdir/sample05.nwb/inner3.nwb",
         "subdir/gnusto",
         "subdir/cleesh.txt",
         "empty.zarr/",
