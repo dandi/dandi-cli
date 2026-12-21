@@ -322,3 +322,23 @@ def test_validate_broken_symlink_real_file_still_validated(tmp_path: Path) -> No
         assert (
             len(broken_pynwb) == 0
         ), f"policy={policy.value}: pynwb should not run on the broken symlink"
+
+
+@pytest.mark.ai_generated
+def test_validate_nwb_directory_path(tmp_path: Path) -> None:
+    """Assets under a `*.nwb` directory are rejected by dandischema alone."""
+    (tmp_path / dandiset_metadata_file).write_text(
+        "identifier: 12346\nname: Foo\ndescription: Dandiset Foo\n"
+    )
+    for dirname in ("sub-01_ecephys.nwb", "sub-01_ecephys.nwb.d"):
+        d = tmp_path / "sub-01" / dirname
+        d.mkdir(parents=True)
+        (d / "data.bin").write_bytes(b"x")
+    results = list(validate(tmp_path, allow_any_path=True))
+    path_errs = [
+        r for r in results if r.id == "dandischema.string_pattern_mismatch.path"
+    ]
+    assert [r.path for r in path_errs] == [
+        tmp_path / "sub-01" / "sub-01_ecephys.nwb" / "data.bin"
+    ]
+    assert path_errs[0].severity == Severity.ERROR

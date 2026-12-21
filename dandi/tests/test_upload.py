@@ -546,6 +546,17 @@ def test_upload_invalid_metadata(
         new_dandiset.dandiset.get_asset_by_path("broken.nwb")
 
 
+@pytest.mark.ai_generated
+def test_upload_nwb_directory_path(new_dandiset: SampleDandiset) -> None:
+    """Upload of an asset under a `*.nwb` directory is refused by dandischema alone."""
+    nwb_dir = new_dandiset.dspath / "sub-01" / "sub-01_ecephys.nwb"
+    nwb_dir.mkdir(parents=True)
+    (nwb_dir / "data.bin").write_bytes(b"x")
+    with pytest.raises(UploadError, match="failed validation"):
+        new_dandiset.upload(allow_any_path=True)
+    assert list(new_dandiset.dandiset.get_assets()) == []
+
+
 def test_upload_zarr(new_dandiset: SampleDandiset) -> None:
     zarr.save(
         new_dandiset.dspath / "sample.zarr", np.arange(1000), np.arange(1000, 0, -1)

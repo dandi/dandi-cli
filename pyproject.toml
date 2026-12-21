@@ -50,7 +50,9 @@ dependencies = [
     # Exclude 0.13.0: it lacks the downgrade migrations (SIMPLE_DOWNGRADES
     # entries for releaseNotes / sameAs) that the client relies on to talk
     # to older Archive servers.  0.14.0 restored them.
-    "dandischema >= 0.12.0, != 0.13.0, < 0.16.0",
+    # TEMPORARY, verification only (do not merge): the schema-level rule
+    # forbidding `.nwb` directories in asset paths, dandi/dandi-schema#466
+    "dandischema @ git+https://github.com/dandi/dandi-schema@forbid-nwb-directory-paths",
     "etelemetry >= 0.2.2",
     "fasteners >= 0.19",
     "fscacher >= 0.3.0",
