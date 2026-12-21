@@ -1,3 +1,40 @@
+# 0.86.0 (Sat Dec 19 2026)
+
+#### 🚀 Enhancement
+
+- Upload changes to a published Zarr as a new Zarr [#1988](https://github.com/dandi/dandi-cli/pull/1988) ([@yarikoptic](https://github.com/yarikoptic) [@yarikoptic-gitmate](https://github.com/yarikoptic-gitmate))
+- Report the replacement of a published Zarr without files too [#2018](https://github.com/dandi/dandi-cli/pull/2018) ([@yarikoptic](https://github.com/yarikoptic) [@yarikoptic-gitmate](https://github.com/yarikoptic-gitmate))
+- Record HED schema version declared via ndx-hed in NWB asset dataStandard [#2000](https://github.com/dandi/dandi-cli/pull/2000) ([@claude](https://github.com/claude) [@bendichter](https://github.com/bendichter))
+
+#### 🐛 Bug Fix
+
+- Fail a Zarr upload whose checksum mismatch persists with no entry differing [#2017](https://github.com/dandi/dandi-cli/pull/2017) ([@yarikoptic](https://github.com/yarikoptic) [@yarikoptic-gitmate](https://github.com/yarikoptic-gitmate))
+- Add the domestic ferret to species_map, and match species prefixes as whole words [#2020](https://github.com/dandi/dandi-cli/pull/2020) ([@claude](https://github.com/claude) [@CodyCBakerPhD](https://github.com/CodyCBakerPhD))
+
+#### 🏠 Internal
+
+- CI: upload the coverage of development setups whose merges change nothing [#2016](https://github.com/dandi/dandi-cli/pull/2016) ([@yarikoptic](https://github.com/yarikoptic) [@yarikoptic-gitmate](https://github.com/yarikoptic-gitmate))
+- Update pre-commit hooks, except black [#2034](https://github.com/dandi/dandi-cli/pull/2034) ([@claude](https://github.com/claude) [@CodyCBakerPhD](https://github.com/CodyCBakerPhD))
+- chore(ci): Comment out zarr-publishing devel setup since was merged already [#2036](https://github.com/dandi/dandi-cli/pull/2036) ([@yarikoptic](https://github.com/yarikoptic))
+- Add a script uploading NWB-Zarr v2 test data to DANDI:000027 [#2028](https://github.com/dandi/dandi-cli/pull/2028) ([@claude](https://github.com/claude) [@CodyCBakerPhD](https://github.com/CodyCBakerPhD))
+- Tell what an asset is with is_nwb, is_bids and is_ome [#2009](https://github.com/dandi/dandi-cli/pull/2009) ([@claude](https://github.com/claude) [@CodyCBakerPhD](https://github.com/CodyCBakerPhD))
+- CI: drop the zarr-upload-urls development setup (dandi-archive#3018 is merged) [#2025](https://github.com/dandi/dandi-cli/pull/2025) ([@yarikoptic](https://github.com/yarikoptic))
+
+#### 📝 Documentation
+
+- Add Zenodo DOI badge to README [#2021](https://github.com/dandi/dandi-cli/pull/2021) ([@claude](https://github.com/claude) [@kabilar](https://github.com/kabilar))
+
+#### Authors: 6
+
+- Ben Dichter ([@bendichter](https://github.com/bendichter))
+- Claude ([@claude](https://github.com/claude))
+- Cody Baker ([@CodyCBakerPhD](https://github.com/CodyCBakerPhD))
+- Kabilar Gunalan ([@kabilar](https://github.com/kabilar))
+- Yaroslav Halchenko ([@yarikoptic](https://github.com/yarikoptic))
+- Yaroslav Halchenko (AI-driven) ([@yarikoptic-gitmate](https://github.com/yarikoptic-gitmate))
+
+---
+
 # 0.85.0 (Tue Dec 08 2026)
 
 #### 🚀 Enhancement

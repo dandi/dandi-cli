@@ -17,7 +17,7 @@ from pathlib import Path
 import random
 import sys
 from time import sleep
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, NoReturn, Optional
 import urllib.parse
 
 if TYPE_CHECKING:
@@ -835,7 +835,9 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
         :param RemoteAsset replacing:
             If set, replace the given asset, which must have the same path as
             the new asset; if the old asset is a Zarr, the Zarr will be updated
-            & reused for the new asset
+            & reused for the new asset, unless the local Zarr differs from it
+            and it is published and thus immutable, in which case a new Zarr
+            with the same name is created for the new asset
         :returns:
             A generator of `dict`\\s containing at least a ``"status"`` key.
             Upon successful upload, the last `dict` will have a status of
@@ -874,11 +876,19 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
                         " associated with any asset; reusing",
                         asset_path,
                     )
+                    # Published Zarrs are immutable and, on servers which
+                    # allow publishing Dandisets with Zarrs
+                    # (https://github.com/dandi/dandi-archive/pull/3006), any
+                    # number of them may share the name with the one
+                    # unpublished Zarr, which is the one to reuse.  Servers
+                    # without that feature ignore the "published" parameter
+                    # and have at most one Zarr of a given name.
                     (old_zarr,) = client.paginate(
                         "/zarr/",
                         params={
                             "dandiset": dandiset.identifier,
                             "name": asset_path,
+                            "published": "false",
                         },
                     )
                     zarr_id = old_zarr["zarr_id"]
@@ -889,6 +899,9 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
             assert isinstance(zarr_id, str)
             return zarr_id
 
+        # Whether the Zarr of the asset being replaced is used for the upload,
+        # in which case it could turn out to be published, i.e. immutable
+        reusing_zarr = False
         if replacing is not None:
             lgr.debug("%s: Replacing pre-existing asset", asset_path)
             if isinstance(replacing, RemoteZarrAsset):
@@ -896,6 +909,7 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
                     "%s: Pre-existing asset is a Zarr; reusing & updating", asset_path
                 )
                 zarr_id = replacing.zarr
+                reusing_zarr = True
             else:
                 lgr.debug(
                     "%s: Pre-existing asset is not a Zarr; minting new Zarr", asset_path
@@ -914,6 +928,47 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
             )
         a = RemoteAsset.from_data(dandiset, r)
         assert isinstance(a, RemoteZarrAsset)
+
+        def replace_published_zarr() -> Generator[dict, None, bool]:
+            """
+            If the Zarr about to be modified is published, mint a new Zarr
+            with the same name, point the asset at it, report that, and
+            return true.  Return false if the Zarr can be modified in place.
+            Only the first call checks.  In patch mode, a published Zarr is an
+            `UploadError`.
+            """
+            nonlocal a, zarr_id, reusing_zarr
+            if not reusing_zarr:
+                # Freshly minted, or found unpublished by mkzarr()
+                return False
+            reusing_zarr = False
+            if not _is_published_zarr(client, zarr_id):
+                return False
+            if zarr_mode == "patch":
+                raise UploadError(
+                    f"{asset_path}: Zarr {zarr_id} is published and can no"
+                    " longer be modified.  Changes must be uploaded as a new"
+                    " Zarr, which requires the full local copy: rerun without"
+                    " --zarr-mode=patch."
+                )
+            lgr.info(
+                "%s: Zarr %s is published and can no longer be modified;"
+                " uploading as a new Zarr",
+                asset_path,
+                zarr_id,
+            )
+            zarr_id = mkzarr()
+            a = RemoteAsset.from_data(
+                dandiset,
+                client.put(a.api_path, json={"metadata": metadata, "zarr_id": zarr_id}),
+            )
+            assert isinstance(a, RemoteZarrAsset)
+            yield {
+                "status": "producing asset",
+                "message": "remote Zarr is published; uploading as new",
+            }
+            return True
+
         mismatched = True
         first_run = True
         unchanged = False
@@ -929,6 +984,8 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
             one.  Returns whether they mismatch.
             """
             nonlocal deferred_until
+            # `a` is replaced upon finding its Zarr published
+            assert isinstance(a, RemoteZarrAsset)
             lgr.debug("%s: Waiting for server to calculate Zarr checksum", asset_path)
             yield {"status": "server calculating checksum"}
             if finalize:
@@ -1052,6 +1109,11 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
                     len(old_zarr_entries) if zarr_mode == "full" else 0
                 )
                 if n_add == 0 and n_modify == 0 and n_delete == 0:
+                    if not first_run:
+                        # The previous pass ended in a checksum mismatch, yet
+                        # no entry differs, so another pass would not change
+                        # anything either
+                        _raise_unresolvable_checksum_mismatch(asset_path)
                     zarr_info = client.get(f"/zarr/{zarr_id}/")
                     status = zarr_info["status"]
                     deferred_until = _zarr_ingestion_deferred_until(zarr_info)
@@ -1081,6 +1143,9 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
                     mismatched = yield from ingest(finalize=True)
                     first_run = False
                     continue
+                if (yield from replace_published_zarr()):
+                    # Start over, now against the new, empty Zarr
+                    continue
                 bytes_add = sum(e.size for e in to_upload.fresh_entries)
                 bytes_modify = sum(it.size for it in to_upload.digested_entries)
                 clauses = []
@@ -1104,6 +1169,7 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
                         status="deleting conflicting remote files",
                     )
             else:
+                yield from replace_published_zarr()
                 yield {"status": "traversing local Zarr"}
                 for local_entry in self.iterfiles():
                     total_size += local_entry.size
@@ -1249,12 +1315,7 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
             if changed:
                 mismatched = yield from ingest(finalize=True)
             elif mismatched and not first_run:
-                lgr.error(
-                    "%s: Previous upload loop resulted in checksum mismatch,"
-                    " and no discrepancies between local and remote Zarr were found",
-                    asset_path,
-                )
-                raise RuntimeError("Unresolvable Zarr checksum mismatch")
+                _raise_unresolvable_checksum_mismatch(asset_path)
             else:
                 mismatched = False
                 lgr.info("%s: No changes made to Zarr", asset_path)
@@ -1294,12 +1355,46 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
             yield done
 
 
+def _raise_unresolvable_checksum_mismatch(asset_path: str) -> NoReturn:
+    """
+    Fail an upload pass with nothing left to upload or delete, although the
+    previous pass ended in a checksum mismatch.
+    """
+    lgr.error(
+        "%s: Previous upload loop resulted in checksum mismatch,"
+        " and no discrepancies between local and remote Zarr were found",
+        asset_path,
+    )
+    raise RuntimeError("Unresolvable Zarr checksum mismatch")
+
+
 def _remote_zarr_checksum(asset: RemoteZarrAsset) -> str:
     """Compute the DANDI Zarr checksum of a remote Zarr from its file listing."""
     tree = ZarrChecksumTree()
     for entry in asset.iterfiles():
         tree.add_leaf(Path(str(entry)), entry.size, entry.digest.value)
     return str(tree.process())
+
+
+def _is_published_zarr(client: RESTFullAPIClient, zarr_id: str) -> bool:
+    """
+    Return whether the Zarr with the given ID is published, and hence can no
+    longer be modified.
+
+    dandi-archive instances which allow publishing Dandisets containing Zarrs
+    (https://github.com/dandi/dandi-archive/pull/3006) report a ``published``
+    flag for each Zarr.  Instances without that feature do not, and all their
+    Zarrs are modifiable.  The absence of the flag need not be accounted for
+    once all supported instances deploy that feature.
+    """
+    published = client.get(f"/zarr/{zarr_id}/").get("published")
+    if published is None:
+        lgr.debug(
+            "Server does not report whether Zarr %s is published;"
+            " assuming it is modifiable",
+            zarr_id,
+        )
+    return bool(published)
 
 
 def _handle_failed_items_and_raise(
