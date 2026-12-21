@@ -4,6 +4,7 @@ import pytest
 from pytest_mock import MockerFixture
 
 from .test_files import mkpaths
+from ..consts import SyncMode
 from ..dandiset import Dandiset
 from ..files import find_dandi_files
 from ..upload import _partition_upload_assets, upload
@@ -113,3 +114,35 @@ def test_upload_unknown_only_reports_paths(
     assert isinstance(record.args, tuple)
     assert record.args[-1] == expected
     assert "note-11.txt" in caplog.text if count > 10 else "note-00.txt" in caplog.text
+
+
+@pytest.mark.ai_generated
+def test_upload_missing_path_fails_before_contacting_server(
+    tmp_path: Path, mocker: MockerFixture
+) -> None:
+    mkpaths(tmp_path, "dandiset.yaml", "notes.txt")
+    (tmp_path / "dandiset.yaml").write_text("identifier: '000001'\n")
+    for_instance = mocker.patch("dandi.upload.DandiAPIClient.for_dandi_instance")
+    with pytest.raises(FileNotFoundError, match=r"1 path to upload not found: .*sub-1"):
+        upload([tmp_path / "notes.txt", tmp_path / "sub-1"])
+    for_instance.assert_not_called()
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("kind", ["broken symlink", "missing with --sync"])
+def test_upload_accepts_absent_path(
+    tmp_path: Path, mocker: MockerFixture, kind: str
+) -> None:
+    mkpaths(tmp_path, "dandiset.yaml")
+    (tmp_path / "dandiset.yaml").write_text("identifier: '000001'\n")
+    for_instance = mocker.patch("dandi.upload.DandiAPIClient.for_dandi_instance")
+    path = tmp_path / "sub-01"
+    if kind == "broken symlink":
+        try:
+            path.symlink_to(tmp_path / "unfetched")
+        except OSError as exc:
+            pytest.skip(f"Cannot create symlink: {exc}")
+        upload([path])
+    else:
+        upload([path], sync=SyncMode.DO)
+    for_instance.assert_called_once()
