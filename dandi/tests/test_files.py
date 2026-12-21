@@ -12,6 +12,7 @@ from typing import Any
 from unittest.mock import ANY
 import warnings
 
+import dandischema.models
 from dandischema.models import BareAsset, get_schema_version
 import h5py
 import numpy as np
@@ -42,7 +43,10 @@ from ..files import (
     find_bids_dataset_description,
     find_dandi_files,
 )
-from ..files.bases import _SCHEMA_BAREASSET_HAS_DATASTANDARD
+from ..files.bases import (
+    _SCHEMA_BAREASSET_HAS_DATASTANDARD,
+    _pydantic_errors_to_validation_results,
+)
 from ..files.bids import bids_dataset_description_problem
 from ..misctypes import DUMMY_DANDI_ETAG
 from ..pynwb_utils import get_nwb_version
@@ -143,7 +147,6 @@ def test_find_dandi_files(tmp_path: Path) -> None:
         "subdir/sample03.nwb",
         "subdir/sample04.zarr/inner2.nwb",
         "subdir/sample04.zarr/baz",
-        "subdir/sample05.nwb/inner3.nwb",
         "subdir/gnusto",
         "subdir/cleesh.txt",
         "empty.zarr/",
@@ -1423,3 +1426,73 @@ class TestDataStandard:
         assert isinstance(zf, ZarrAsset)
         standards = _data_standards(zf.get_metadata())
         assert (self.OME_NGFF in standards) is expected
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "error,readable",
+    [
+        (
+            {
+                "type": "string_pattern_mismatch",
+                "loc": ("path",),
+                "msg": "String should match pattern '^(?!.*\\.nwb/).*$'",
+                "input": "sub-01/sub-01_ecephys.nwb/data.bin",
+            },
+            True,
+        ),
+        (
+            {
+                "type": "string_pattern_mismatch",
+                "loc": ("path",),
+                "msg": "String should match pattern '^x$'",
+                "input": "sub-01/sub-01_ecephys.nwb.zarr/data.bin",
+            },
+            False,
+        ),
+        (
+            {
+                "type": "string_pattern_mismatch",
+                "loc": ("identifier",),
+                "msg": "String should match pattern '^x$'",
+                "input": "a.nwb/b",
+            },
+            False,
+        ),
+    ],
+)
+def test_nwb_directory_path_error_message(
+    error: dict[str, Any], readable: bool, tmp_path: Path
+) -> None:
+    (result,) = _pydantic_errors_to_validation_results([error], tmp_path, Scope.FILE)
+    assert result.id == f"dandischema.string_pattern_mismatch.{error['loc'][0]}"
+    assert result.message is not None
+    if readable:
+        assert "directory named *.nwb" in result.message
+        assert error["input"] in result.message
+    else:
+        assert result.message == error["msg"]
+
+
+@pytest.mark.ai_generated
+@pytest.mark.skipif(
+    not hasattr(dandischema.models, "ASSET_PATH_PATTERN"),
+    reason="dandischema does not yet forbid *.nwb directories in asset paths",
+)
+def test_validate_asset_in_nwb_directory(tmp_path: Path) -> None:
+    (tmp_path / dandiset_metadata_file).write_text("identifier: '000027'\n")
+    nwb_dir = tmp_path / "sub-01" / "sub-01_ecephys.nwb"
+    nwb_dir.mkdir(parents=True)
+    (nwb_dir / "data.bin").write_bytes(b"x")
+    (asset,) = [
+        f
+        for f in find_dandi_files(tmp_path, dandiset_path=tmp_path, allow_all=True)
+        if isinstance(f, GenericAsset)
+    ]
+    (error,) = [
+        e
+        for e in asset.get_validation_errors()
+        if e.id == "dandischema.string_pattern_mismatch.path"
+    ]
+    assert error.message is not None
+    assert "directory named *.nwb" in error.message

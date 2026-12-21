@@ -990,6 +990,20 @@ def _get_latest_nwb_inspector_version() -> Version | None:
     return Version(project["version"])
 
 
+def _is_nwb_directory_path_error(error: dict) -> bool:
+    """
+    Whether a pydantic error is dandischema rejecting an asset path with a
+    directory named ``*.nwb`` (which only reports the regex it failed to match)
+    """
+    value = error.get("input")
+    return (
+        error.get("type") == "string_pattern_mismatch"
+        and tuple(error.get("loc", ())) == ("path",)
+        and isinstance(value, str)
+        and ".nwb/" in value
+    )
+
+
 def _pydantic_errors_to_validation_results(
     errors: list[dict | Exception] | ValidationError,
     file_path: Path,
@@ -1022,6 +1036,12 @@ def _pydantic_errors_to_validation_results(
                 )
             )
             message = e.get("message", e.get("msg", None))
+            if _is_nwb_directory_path_error(e):
+                message = (
+                    f"Asset path {e['input']!r} is inside a directory named "
+                    "*.nwb. An NWB file with the .nwb extension must be a "
+                    "regular file; a Zarr-backed NWB should be named *.nwb.zarr."
+                )
 
         out.append(
             ValidationResult(

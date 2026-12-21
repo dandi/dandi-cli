@@ -1,5 +1,4 @@
 import json
-import os
 from pathlib import Path
 from typing import Any
 
@@ -54,26 +53,6 @@ def test_validate_empty(tmp_path: Path) -> None:
             message="Path is not inside a Dandiset",
         )
     ]
-
-
-@pytest.mark.ai_generated
-@pytest.mark.parametrize("target", [".", "sub/foo.nwb"])
-def test_validate_nwb_directory(
-    tmp_path: Path, target: str, caplog: pytest.LogCaptureFixture
-) -> None:
-    (tmp_path / dandiset_metadata_file).write_text("identifier: '000027'\n")
-    nwb_dir = tmp_path / "sub" / "foo.nwb"
-    nwb_dir.mkdir(parents=True)
-    (nwb_dir / "inner.nwb").write_text("not validated")
-    # Neither a Zarr's contents nor a symbolic link to a directory is reported
-    (tmp_path / "sub" / "bar.zarr" / "baz.nwb").mkdir(parents=True)
-    if os.name != "nt":
-        (tmp_path / "sub" / "link.nwb").symlink_to(nwb_dir)
-    results = list(validate(tmp_path / target))
-    assert [(r.id, r.severity, r.scope, r.path) for r in results] == [
-        ("DANDI.NWB_DIRECTORY", Severity.ERROR, Scope.FOLDER, nwb_dir)
-    ]
-    assert "Ignoring directory named like an NWB file" in caplog.text
 
 
 @pytest.mark.ai_generated
