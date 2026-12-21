@@ -14,7 +14,7 @@ import ruamel.yaml
 from .xfail import mark_xfail_windows_python313_posixsubprocess
 from ..cli.cmd_organize import organize
 from ..consts import dandiset_metadata_file
-from ..exceptions import InvalidPathError
+from ..exceptions import NWBDirectoryError
 from ..organize import (
     MAX_METADATA_ERRORS_SHOWN,
     CopyMode,
@@ -622,5 +622,5 @@ def test_organize_nwb_directory(
     (tmp_path / "sub" / "c.nwb").mkdir(parents=True)
     (tmp_path / "sub" / "c.nwb" / "zarr.json").write_text("{}")
     monkeypatch.chdir(tmp_path)
-    with pytest.raises(InvalidPathError, match=r"c\.nwb/?: directory named like"):
+    with pytest.raises(NWBDirectoryError, match=r"c\.nwb/?: directory named like"):
         organize_func([given], dandiset_path=str(tmp_path / "out"))

@@ -36,7 +36,7 @@ from yarl import URL
 
 from . import __version__, get_logger
 from .consts import DandiInstance, known_instances, known_instances_rev
-from .exceptions import BadCliVersionError, CliVersionTooOldError, InvalidPathError
+from .exceptions import BadCliVersionError, CliVersionTooOldError, NWBDirectoryError
 
 AnyPath = Union[str, Path]
 
@@ -288,8 +288,7 @@ def find_files(
       if `dirs=True`)
     error_check: callable, optional
       Called with each of `paths` and each path considered under them, whether
-      or not it matches `regex`, to raise (e.g. `InvalidPathError`) for those
-      that are an error
+      or not it matches `regex`, to raise for those that are an error
     """
 
     def exclude_path(path: str) -> bool:
@@ -363,14 +362,10 @@ def find_files(
 
 
 def error_on_nwb_directory(path: AnyPath) -> None:
-    """Raise `InvalidPathError` if ``path`` is a directory named like an NWB
+    """Raise `NWBDirectoryError` if ``path`` is a directory named like an NWB
     file (:file:`*.nwb`); for use as the ``error_check`` of `find_files()`"""
     if Path(path).suffix == ".nwb" and op.isdir(path):
-        raise InvalidPathError(
-            path,
-            "directory named like an NWB file (*.nwb); an NWB file stored as"
-            " Zarr must be named *.nwb.zarr",
-        )
+        raise NWBDirectoryError(path)
 
 
 def list_paths(

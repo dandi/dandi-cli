@@ -44,8 +44,8 @@ from ..dandiset import Dandiset
 from ..download import download
 from ..exceptions import (
     BulkDeleteUnsupportedError,
-    InvalidPathError,
     NotFoundError,
+    NWBDirectoryError,
     UploadError,
 )
 from ..files import LocalFileAsset
@@ -564,7 +564,7 @@ def test_upload_nwb_directory(new_dandiset: SampleDandiset, simple2_nwb: Path) -
     assert [a.path for a in new_dandiset.dandiset.get_assets()] == [
         "sub-mouse001/sub-mouse001.nwb"
     ]
-    with pytest.raises(InvalidPathError, match=r"scratch[/\\]foo\.nwb"):
+    with pytest.raises(NWBDirectoryError, match=r"scratch[/\\]foo\.nwb"):
         new_dandiset.upload()
 
 

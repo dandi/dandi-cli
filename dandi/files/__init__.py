@@ -23,7 +23,7 @@ from dandi.consts import (
     BIDS_IGNORE_FILE,
     dandiset_metadata_file,
 )
-from dandi.exceptions import InvalidPathError, UnknownAssetError
+from dandi.exceptions import NWBDirectoryError, UnknownAssetError
 
 from ._private import BIDSFileFactory, DandiFileFactory
 from .bases import (
@@ -79,7 +79,7 @@ def find_dandi_files(
     dandiset_path: str | Path | None = None,
     allow_all: bool = False,
     include_metadata: bool = False,
-    onerror: Callable[[InvalidPathError], None] | None = None,
+    onerror: Callable[[NWBDirectoryError], None] | None = None,
 ) -> Iterator[DandiFile]:
     """
     Yield all DANDI files at or under the paths in ``paths`` (which may be
@@ -117,10 +117,9 @@ def find_dandi_files(
         `DandisetMetadataFile` instance.  If false, it is not returned at all
         (unless ``allow_all`` is true).
     :param onerror:
-        As for `os.walk()`, a function to call with the `InvalidPathError` of
-        a directory that may not be used as it is named (:file:`*.nwb`), which
-        is then skipped along with its contents.  By default the error is
-        raised.
+        As for `os.walk()`, a function to call with the `NWBDirectoryError` of
+        a directory named :file:`*.nwb`, which is then skipped along with its
+        contents.  By default the error is raised.
     """
 
     # A pair of each file or directory being considered plus the most recent
@@ -159,7 +158,7 @@ def find_dandi_files(
             elif p.suffix == ".nwb" or any(p.iterdir()):
                 try:
                     df = dandi_file(p, dandiset_path, bids_dataset_description=bidsdd)
-                except InvalidPathError as e:
+                except NWBDirectoryError as e:
                     if onerror is None:
                         raise
                     onerror(e)

@@ -15,7 +15,7 @@ from semantic_version import Version
 from .skip import mark
 from .. import __version__
 from ..consts import DandiInstance, known_instances
-from ..exceptions import BadCliVersionError, CliVersionTooOldError, InvalidPathError
+from ..exceptions import BadCliVersionError, CliVersionTooOldError, NWBDirectoryError
 from ..utils import (
     _get_instance,
     ensure_datetime,
@@ -91,7 +91,7 @@ def test_find_files_error_check(tmp_path: Path) -> None:
         ]
     )
     for given in (tmp_path, [tmp_path / "sub" / "c.nwb"], f"{tmp_path}/sub/c.nwb/"):
-        with pytest.raises(InvalidPathError, match=r"c\.nwb/?: directory named like"):
+        with pytest.raises(NWBDirectoryError, match=r"c\.nwb/?: directory named like"):
             list(find_files(r"\.nwb\Z", given, error_check=error_on_nwb_directory))
     error_on_nwb_directory(tmp_path / "sub" / "b.nwb")
 

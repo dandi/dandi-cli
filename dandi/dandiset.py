@@ -11,7 +11,7 @@ from dandischema.models import get_schema_version
 
 from . import get_logger
 from .consts import dandiset_metadata_file
-from .exceptions import InvalidPathError
+from .exceptions import NWBDirectoryError
 from .files import DandisetMetadataFile, LocalAsset, dandi_file, find_dandi_files
 from .utils import find_parent_directory_containing, under_paths, yaml_dump, yaml_load
 
@@ -161,7 +161,7 @@ class Dandiset:
     def assets(
         self,
         allow_all: bool = False,
-        onerror: Callable[[InvalidPathError], None] | None = None,
+        onerror: Callable[[NWBDirectoryError], None] | None = None,
     ) -> AssetView:
         """The assets in the Dandiset; ``onerror`` is as for `find_dandi_files()`"""
         data = {}
