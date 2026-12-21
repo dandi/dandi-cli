@@ -211,8 +211,10 @@ def validate(
                 message="Path is not inside a Dandiset",
             )
         # `find_dandi_files()` skips directories named like NWB files
-        for d in [p] if p.endswith(".nwb") else find_files(
-            r"\.nwb\Z", p, dirs=True, dirs_avoid=r"\.nwb\Z"
+        for d in (
+            [p]
+            if p.endswith(".nwb")
+            else find_files(r"\.nwb\Z", p, dirs=True, dirs_avoid=r"\.nwb\Z")
         ):
             if os.path.isdir(d):
                 yield ValidationResult(
