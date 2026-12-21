@@ -248,7 +248,9 @@ class BIDSDatasetDescriptionAsset(LocalFileAsset):
                                 f"in the root of your BIDS dataset to ignore "
                                 f"`{dandiset_metadata_file}`. "
                                 f"Add the following line to `.bidsignore`:\n"
-                                f"{dandiset_metadata_file}"
+                                f"{dandiset_metadata_file}\n"
+                                f"`dandi download --bids yes` does that when it "
+                                f"downloads `{dandiset_metadata_file}`."
                             ),
                         )
                         v_results_extended.append(hint)

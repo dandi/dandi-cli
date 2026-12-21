@@ -51,6 +51,17 @@ Options
     Directory to download to (must exist).  Files will be downloaded with paths
     relative to that directory.  [default: current working directory]
 
+.. option:: --bids [auto|yes|no]
+
+    Whether to treat the Dandiset as a BIDS dataset, i.e., to list the
+    downloaded :file:`dandiset.yaml` in the :file:`.bidsignore` file next to
+    it (creating that file if needed), so that BIDS validation does not flag
+    :file:`dandiset.yaml` as an extraneous file.  With ``auto``, this is done
+    if the Dandiset has a :file:`dataset_description.json` at its root, in the
+    archive or locally.  Use ``yes`` when downloading the
+    :file:`dandiset.yaml` of a still empty Dandiset that is to hold a BIDS
+    dataset.  [default: auto]
+
 .. option:: --path-type [exact|glob]
 
     Whether to interpret asset paths in URLs as exact matches or glob patterns

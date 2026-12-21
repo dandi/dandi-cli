@@ -42,6 +42,7 @@ from ..consts import DRAFT, MTIME_TOLERANCE, SyncMode, dandiset_metadata_file
 from ..dandiapi import RemoteZarrAsset
 from ..dandiarchive import DandisetURL, parse_dandi_url
 from ..download import (
+    DownloadBIDS,
     DownloadDirectory,
     Downloader,
     DownloadExisting,
@@ -51,11 +52,13 @@ from ..download import (
     PYOUTHelper,
     _check_attempts_and_sleep,
     _download_file,
+    _ensure_bidsignore_entry,
     download,
 )
 from ..exceptions import NotFoundError
 from ..misctypes import Digest
 from ..support.digests import Digester
+from ..upload import UploadValidation
 from ..utils import list_paths, yaml_load
 from ..zarr_filter import ZarrFilter, make_zarr_entry_filter
 
@@ -1990,3 +1993,111 @@ def test_download_zarr_required_filters(
     assert any("size" in r or "done" in r for r in out) is downloads
     if error is None:
         assert out[-1] == {"status": "done"}
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        (None, "dandiset.yaml\n"),
+        ("", "dandiset.yaml\n"),
+        ("*.log", "*.log\ndandiset.yaml\n"),
+        ("*.log\n", "*.log\ndandiset.yaml\n"),
+        ("dandiset.yaml\n", None),
+        ("*.log\n /dandiset.yaml \n", None),
+    ],
+)
+def test_ensure_bidsignore_entry(
+    before: str | None, after: str | None, tmp_path: Path
+) -> None:
+    bidsignore = tmp_path / ".bidsignore"
+    if before is not None:
+        bidsignore.write_text(before)
+    assert _ensure_bidsignore_entry(tmp_path) is (after is not None)
+    assert bidsignore.read_text() == (before if after is None else after)
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "bids,dandiset_yaml,remote_is_bids,local_is_bids,expected",
+    [
+        (DownloadBIDS.AUTO, True, False, False, False),
+        (DownloadBIDS.AUTO, True, True, False, True),
+        (DownloadBIDS.AUTO, True, False, True, True),
+        (DownloadBIDS.AUTO, False, True, True, False),
+        (DownloadBIDS.YES, True, False, False, True),
+        (DownloadBIDS.YES, False, False, False, False),
+        (DownloadBIDS.NO, True, True, True, False),
+    ],
+)
+def test_downloader_ensure_bidsignore(
+    bids: DownloadBIDS,
+    dandiset_yaml: bool,
+    remote_is_bids: bool,
+    local_is_bids: bool,
+    expected: bool,
+    tmp_path: Path,
+) -> None:
+    dl = Downloader(
+        url=parse_dandi_url("DANDI:000027"),
+        output_dir=tmp_path,
+        existing=DownloadExisting.ERROR,
+        get_metadata=True,
+        get_assets=True,
+        preserve_tree=False,
+        jobs_per_zarr=None,
+        on_error="raise",
+        bids=bids,
+    )
+    dl.output_path.mkdir()
+    if dandiset_yaml:
+        (dl.output_path / dandiset_metadata_file).write_text("{}\n")
+        dl.dandiset_yaml_requested = True
+    dl.remote_is_bids = remote_is_bids
+    if local_is_bids:
+        (dl.output_path / "dataset_description.json").write_text("{}\n")
+    dl.ensure_bidsignore()
+    assert (dl.output_path / ".bidsignore").exists() is expected
+
+
+@pytest.mark.ai_generated
+def test_download_bids_dandiset_bidsignore(
+    bids_dandiset: SampleDandiset, tmp_path: Path
+) -> None:
+    # Have the archive's copy of .bidsignore lack dandiset.yaml
+    (bids_dandiset.dspath / ".bidsignore").write_text("*.log\n")
+    bids_dandiset.upload(
+        [
+            bids_dandiset.dspath / ".bidsignore",
+            bids_dandiset.dspath / "dataset_description.json",
+        ],
+        validation=UploadValidation.SKIP,
+    )
+    dandiset_id = bids_dandiset.dandiset_id
+    url = bids_dandiset.dandiset.version_api_url
+    download(url, tmp_path)
+    bidsignore = tmp_path / dandiset_id / ".bidsignore"
+    assert bidsignore.read_text() == "*.log\ndandiset.yaml\n"
+    bidsignore.unlink()
+    download(url, tmp_path, get_assets=False, existing=DownloadExisting.OVERWRITE)
+    assert bidsignore.read_text() == "dandiset.yaml\n"
+    download(
+        url, tmp_path, bids=DownloadBIDS.NO, existing=DownloadExisting.OVERWRITE
+    )
+    assert bidsignore.read_text() == "*.log\n"
+
+
+@pytest.mark.ai_generated
+def test_download_non_bids_dandiset_no_bidsignore(
+    text_dandiset: SampleDandiset, tmp_path: Path
+) -> None:
+    dandiset_id = text_dandiset.dandiset_id
+    download(text_dandiset.dandiset.version_api_url, tmp_path)
+    assert not (tmp_path / dandiset_id / ".bidsignore").exists()
+    download(
+        text_dandiset.dandiset.version_api_url,
+        tmp_path,
+        bids=DownloadBIDS.YES,
+        existing=DownloadExisting.SKIP,
+    )
+    assert (tmp_path / dandiset_id / ".bidsignore").read_text() == "dandiset.yaml\n"
