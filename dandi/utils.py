@@ -355,7 +355,7 @@ def find_files(
             if not exclude_path(p):
                 if op.islink(p) and op.isdir(p):
                     lgr.warning(
-                        "%s: Ignoring unsupported symbolic link to directory", path
+                        "%s: Ignoring unsupported symbolic link to directory", p
                     )
                 else:
                     yield p
@@ -383,7 +383,12 @@ _cp_supports_reflink: bool | None = False if on_windows else None
 
 
 def copy_file(src: AnyPath, dst: AnyPath) -> None:
-    """Copy file from src to dst"""
+    """Copy file from src to dst
+
+    A directory (e.g. an NWB file stored as Zarr) is copied with all that is
+    in it, to dst, which must not exist.  The files which symlinks in it point
+    to (e.g. git-annex') are copied, as they are for a file.
+    """
     global _cp_supports_reflink
     if _cp_supports_reflink is None:
         r = subprocess.run(
@@ -395,12 +400,37 @@ def copy_file(src: AnyPath, dst: AnyPath) -> None:
         # Ignore command failures (e.g., if cp doesn't support --help), as the
         # command will still likely output its usage info.
         _cp_supports_reflink = "--reflink" in r.stdout
+    is_dir = op.isdir(src)
     if _cp_supports_reflink:
         subprocess.run(
-            ["cp", "-f", "--reflink=auto", "--", str(src), str(dst)], check=True
+            [
+                "cp",
+                "-f",
+                "--reflink=auto",
+                *(["-R", "-L"] if is_dir else []),
+                "--",
+                str(src),
+                str(dst),
+            ],
+            check=True,
         )
+    elif is_dir:
+        shutil.copytree(src, dst)
     else:
         shutil.copy2(src, dst)
+
+
+def link_file(src: AnyPath, dst: AnyPath) -> None:
+    """Hard-link file from src to dst
+
+    A directory (e.g. an NWB file stored as Zarr) cannot be hard-linked: dst,
+    which must not exist, is made a directory with hard links to the files in
+    src.
+    """
+    if op.isdir(src):
+        shutil.copytree(src, dst, copy_function=os.link)
+    else:
+        os.link(src, dst)
 
 
 def move_file(src: AnyPath, dst: AnyPath) -> Any:

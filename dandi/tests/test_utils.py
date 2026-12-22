@@ -18,6 +18,7 @@ from ..consts import DandiInstance, known_instances
 from ..exceptions import BadCliVersionError, CliVersionTooOldError
 from ..utils import (
     _get_instance,
+    copy_file,
     ensure_datetime,
     ensure_strtime,
     find_files,
@@ -30,6 +31,7 @@ from ..utils import (
     is_page2_url,
     is_same_time,
     is_url,
+    link_file,
     on_windows,
     post_upload_size_check,
     under_paths,
@@ -578,6 +580,61 @@ def test_post_upload_size_check_erroring(
         logging.ERROR,
         f"Size of {p} was 42 at start of upload but is now 19 after upload",
     ) in caplog.record_tuples
+
+
+@pytest.mark.ai_generated
+@pytest.mark.skipif(on_windows, reason="Creating symlinks requires Windows privileges")
+def test_find_files_symlink_to_directory(
+    caplog: pytest.LogCaptureFixture, tmp_path: Path
+) -> None:
+    """A symbolic link to a directory is not found, with a warning naming it"""
+    (tmp_path / "real.d").mkdir()
+    link = tmp_path / "link.d"
+    link.symlink_to(tmp_path / "real.d", target_is_directory=True)
+    found = list(find_files(r"\.d\Z", tmp_path, dirs=True))
+    assert found == [str(tmp_path / "real.d")]
+    assert (
+        "dandi",
+        logging.WARNING,
+        f"{link}: Ignoring unsupported symbolic link to directory",
+    ) in caplog.record_tuples
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("with_cp", [True, False])
+def test_copy_file_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, with_cp: bool
+) -> None:
+    """A directory is copied, with the files which symlinks in it point to,
+    by ``cp`` (where it supports ``--reflink``) and without it"""
+    if not with_cp:
+        monkeypatch.setattr("dandi.utils._cp_supports_reflink", False)
+    src = tmp_path / "src"
+    (src / "sub").mkdir(parents=True)
+    (src / "sub" / "file").write_text("content")
+    if not on_windows:
+        (src / "link").symlink_to(src / "sub" / "file")
+    dst = tmp_path / "dst"
+    copy_file(src, dst)
+    assert (dst / "sub" / "file").read_text() == "content"
+    assert not (dst / "sub" / "file").samefile(src / "sub" / "file")
+    if not on_windows:
+        assert not (dst / "link").is_symlink()
+        assert (dst / "link").read_text() == "content"
+
+
+@pytest.mark.ai_generated
+def test_link_file(tmp_path: Path) -> None:
+    """A file is hard-linked, and so are the files in a directory"""
+    src = tmp_path / "src"
+    (src / "sub").mkdir(parents=True)
+    (src / "sub" / "file").write_text("content")
+    link_file(src / "sub" / "file", tmp_path / "file")
+    assert (tmp_path / "file").samefile(src / "sub" / "file")
+    dst = tmp_path / "dst"
+    link_file(src, dst)
+    assert (dst / "sub").is_dir()
+    assert (dst / "sub" / "file").samefile(src / "sub" / "file")
 
 
 class TestIsUrl:
