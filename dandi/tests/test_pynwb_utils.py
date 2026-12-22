@@ -3,18 +3,19 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime, timezone
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 from types import SimpleNamespace
 from typing import Any, NoReturn
 
 import h5py
 import numpy as np
-from pynwb import NWBHDF5IO, NWBFile, TimeSeries
+from pynwb import NWBHDF5IO, NWBFile, TimeSeries, read_nwb
 import pytest
 from pytest_mock import MockerFixture
 
 from ..pynwb_utils import (
+    _get_image_series,
     _get_pynwb_metadata,
     _rename_pose_estimation_original_videos,
     _sanitize_nwb_version,
@@ -187,6 +188,39 @@ def test_rename_nwb_external_files_updates_pose_references(
     nwb_io.assert_called_once()
     assert Path(nwb_io.call_args.args[0]) == tmp_path / "sub-01" / "sub-01.nwb"
     assert nwb_io.call_args.kwargs == {"mode": "r+", "load_namespaces": True}
+
+
+@pytest.mark.ai_generated
+def test_rename_nwb_external_files_nwb_zarr(nwb_zarr_with_media: Path) -> None:
+    """The paths of external media files are updated in an NWB file stored as
+    Zarr (v3)"""
+
+    def external_file_objects() -> list[dict]:
+        nwbfile = read_nwb(path=str(nwb_zarr_with_media))
+        try:
+            return _get_image_series(nwbfile)
+        finally:
+            nwbfile.read_io.close()
+
+    objects = external_file_objects()
+    for ob in objects:
+        ob["external_files_renamed"] = [
+            PurePosixPath("renamed", f.name) for f in ob["external_files"]
+        ]
+    metadata = [
+        {
+            "path": str(nwb_zarr_with_media),
+            "dandi_path": nwb_zarr_with_media.name,
+            "external_file_objects": objects,
+        }
+    ]
+
+    rename_nwb_external_files(metadata, str(nwb_zarr_with_media.parent))
+
+    assert {ob["name"]: ob["external_files"] for ob in external_file_objects()} == {
+        "video": [PurePosixPath("renamed/video.mp4")],
+        "image": [PurePosixPath("renamed/image.png")],
+    }
 
 
 def test_nwb_has_external_links(tmp_path):

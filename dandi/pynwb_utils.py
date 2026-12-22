@@ -29,6 +29,7 @@ import dandischema
 from fscacher import PersistentCache
 import h5py
 import hdmf
+from hdmf.backends.io import HDMFIO
 import numpy as np
 from packaging.version import InvalidVersion, Version
 import pynwb
@@ -742,9 +743,17 @@ def rename_nwb_external_files(metadata: list[dict], dandiset_path: str) -> None:
             d for d in meta["external_file_objects"] if d.get("field") == "data"
         ]
         if image_series:
-            with NWBHDF5IO(
-                dandiset_nwbfile_path, mode="r+", load_namespaces=True
-            ) as io:
+            open_io: HDMFIO
+            if is_nwb_zarr(dandiset_nwbfile_path):
+                # Avoid heavy import by importing within function:
+                from hdmf_zarr import NWBZarrIO
+
+                open_io = NWBZarrIO(dandiset_nwbfile_path, mode="r+")
+            else:
+                open_io = NWBHDF5IO(
+                    dandiset_nwbfile_path, mode="r+", load_namespaces=True
+                )
+            with open_io as io:
                 nwb = io.read()
                 pose_video_renames: dict[str, str] = {}
                 for ext_file_dict in image_series:
@@ -835,6 +844,17 @@ def _rename_external_images(nwbfile_path: str, external_images: list[dict]) -> N
             if not is_url(str(name_old)):
                 renames[ext_file_dict["id"]] = str(name_new)
     if not renames:
+        return
+
+    if is_nwb_zarr(nwbfile_path):
+        # Avoid heavy import by importing within function:
+        import zarr
+
+        root = zarr.open_group(nwbfile_path, mode="r+")
+        for _, node in root.members(max_depth=None):
+            object_id = node.attrs.get("object_id")
+            if isinstance(node, zarr.Array) and object_id in renames:
+                node[...] = renames[object_id]
         return
 
     def rename_if_matched(_name: str, obj: Any) -> None:

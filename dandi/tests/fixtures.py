@@ -174,6 +174,46 @@ def simple2_nwb_zarr(
     return path
 
 
+@pytest.fixture()
+def nwb_zarr_with_media(tmp_path: Path) -> Path:
+    """An NWB file stored as Zarr (v3) whose ImageSeries and ExternalImage
+    refer to media files beside it, by relative paths"""
+    hdmf_zarr = pytest.importorskip("hdmf_zarr", minversion="0.14")
+    source = tmp_path / "source"
+    (source / "media").mkdir(parents=True)
+    # `organize` only relocates the files
+    (source / "media" / "video.mp4").write_bytes(b"not decoded")
+    (source / "media" / "image.png").write_bytes(MINIMAL_PNG)
+    nwbfile = pynwb.NWBFile(
+        "session with media",
+        "media-session",
+        datetime(2020, 1, 1, tzinfo=timezone.utc),
+        subject=Subject(subject_id="mouse001", species="Mus musculus", sex="M"),
+    )
+    nwbfile.add_acquisition(
+        ImageSeries(
+            name="video",
+            format="external",
+            external_file=["media/video.mp4"],
+            starting_frame=[0],
+            timestamps=[0.0],
+        )
+    )
+    nwbfile.add_acquisition(
+        Images(
+            name="images",
+            description="Images referenced by path",
+            images=[
+                ExternalImage(name="image", data="media/image.png", image_format="PNG")
+            ],
+        )
+    )
+    path = source / "session.nwb.zarr"
+    with hdmf_zarr.NWBZarrIO(str(path), mode="w") as io:
+        io.write(nwbfile)
+    return path
+
+
 @pytest.fixture(scope="session")
 def simple3_nwb(
     simple1_nwb_metadata: dict[str, Any], tmp_path_factory: pytest.TempPathFactory
