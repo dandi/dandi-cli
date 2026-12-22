@@ -27,6 +27,7 @@ import dandischema
 from fscacher import PersistentCache
 import h5py
 import hdmf
+from hdmf.backends.io import HDMFIO
 import numpy as np
 from packaging.version import InvalidVersion, Version
 import pynwb
@@ -35,6 +36,12 @@ from pynwb.base import ExternalImage
 import semantic_version
 
 from . import __version__, get_logger
+from ._zarr_utils import (
+    is_nwb_zarr,
+    iter_zarr_subgroups,
+    memoize_path_unless_dir,
+    zarr_group_attrs,
+)
 from .consts import (
     IMAGE_FILE_EXTENSIONS,
     VIDEO_FILE_EXTENSIONS,
@@ -43,7 +50,7 @@ from .consts import (
     metadata_nwb_file_fields,
     metadata_nwb_subject_fields,
 )
-from .misctypes import Readable
+from .misctypes import Readable, RemoteReadableAsset
 from .utils import get_module_version, is_url
 from .validate._types import (
     Origin,
@@ -130,15 +137,14 @@ def get_nwb_version(
     str or None
        None if there is no version detected
     """
-    if sanitize:
+    _sanitize: Callable[[Any], str] = _sanitize_nwb_version if sanitize else str
 
-        def _sanitize(v: Any) -> str:
-            return _sanitize_nwb_version(v)
-
-    else:
-
-        def _sanitize(v: Any) -> str:
-            return str(v)
+    if is_nwb_zarr(filepath):
+        attrs = zarr_group_attrs(Path(filepath))
+        if "nwb_version" in attrs:
+            return _sanitize(attrs["nwb_version"])
+        lgr.debug("%s has no nwb_version", filepath)
+        return None
 
     with open_readable(filepath) as fp, h5py.File(fp, "r") as h5file:
         # 2.x stored it as an attribute
@@ -160,16 +166,17 @@ _NWB_CORE_NAMESPACES = frozenset({"core", "hdmf-common", "hdmf-experimental"})
 
 
 def get_nwb_extensions(filepath: str | Path | Readable) -> dict[str, str]:
-    """Return NWB extensions embedded in an HDF5 file.
+    """Return NWB extensions embedded in an NWB file.
 
-    Reads the ``specifications`` group of an NWB HDF5 file and returns a
-    mapping of extension namespace names to their latest embedded version,
-    excluding core NWB/HDMF namespaces.
+    Reads the ``specifications`` group of an NWB file (stored as HDF5 or Zarr)
+    and returns a mapping of extension namespace names to their latest
+    embedded version, excluding core NWB/HDMF namespaces.
 
     Parameters
     ----------
     filepath
-        Path to an NWB ``.nwb`` HDF5 file, or a :class:`Readable`.
+        Path to an NWB ``.nwb`` HDF5 file or ``.nwb.zarr`` Zarr directory, or
+        a :class:`Readable`.
 
     Returns
     -------
@@ -178,32 +185,35 @@ def get_nwb_extensions(filepath: str | Path | Readable) -> dict[str, str]:
         found in the file's ``specifications`` group.  Empty dict if no
         extensions are present or the group does not exist.
     """
+    namespaces: dict[str, list[str]] = {}
+    if is_nwb_zarr(filepath):
+        for ns_path, _ in iter_zarr_subgroups(Path(filepath, "specifications")):
+            namespaces[ns_path.name] = [p.name for p, _ in iter_zarr_subgroups(ns_path)]
+    else:
+        with open_readable(filepath) as fp, h5py.File(fp, "r") as h5file:
+            if (specs := h5file.get("specifications")) is not None:
+                for name, ns_group in specs.items():
+                    if isinstance(ns_group, h5py.Group):
+                        namespaces[name] = list(ns_group)
     extensions: dict[str, str] = {}
-    with open_readable(filepath) as fp, h5py.File(fp, "r") as h5file:
-        specs = h5file.get("specifications")
-        if specs is None:
-            return extensions
-        for name in specs:
-            if name in _NWB_CORE_NAMESPACES:
-                continue
-            ns_group = specs[name]
-            if not isinstance(ns_group, h5py.Group) or not (versions := list(ns_group)):
-                continue
-            try:
-                extensions[name] = max(versions, key=Version)
-            except InvalidVersion:
-                lgr.debug(
-                    "Cannot parse versions %s of NWB extension %s, taking the "
-                    "lexicographically last",
-                    versions,
-                    name,
-                )
-                extensions[name] = max(versions)
+    for name, versions in namespaces.items():
+        if name in _NWB_CORE_NAMESPACES or not versions:
+            continue
+        try:
+            extensions[name] = max(versions, key=Version)
+        except InvalidVersion:
+            lgr.debug(
+                "Cannot parse versions %s of NWB extension %s, taking the "
+                "lexicographically last",
+                versions,
+                name,
+            )
+            extensions[name] = max(versions)
     return extensions
 
 
 def get_nwb_hed_versions(filepath: str | Path | Readable) -> list[str]:
-    """Return the HED schema versions declared in an NWB HDF5 file.
+    """Return the HED schema versions declared in an NWB file (HDF5 or Zarr).
 
     Reads the ``hed_schema_version`` attribute of the ``HedLabMetaData``
     group of the `ndx-hed <https://github.com/hed-standard/ndx-hed>`_
@@ -218,23 +228,29 @@ def get_nwb_hed_versions(filepath: str | Path | Readable) -> list[str]:
         Version strings, each ``[prefix:]X.Y.Z`` or
         ``[prefix:]library_X.Y.Z``.  Empty list if the file declares none.
     """
-    with open_readable(filepath) as fp, h5py.File(fp, "r") as h5file:
-        general = h5file.get("general")
-        if not isinstance(general, h5py.Group):
-            return []
-        for obj in general.values():
-            attrs = obj.attrs
-            if (
-                _h5_attr_str(attrs.get("namespace")) == "ndx-hed"
-                and _h5_attr_str(attrs.get("neurodata_type")) == "HedLabMetaData"
-                and (value := _h5_attr_str(attrs.get("hed_schema_version")))
-            ):
-                value = value.strip()
-                if value.startswith("["):
-                    versions = json.loads(value)
-                else:
-                    versions = value.split(",")
-                return [v.strip() for v in versions if isinstance(v, str) and v.strip()]
+    keys = ("namespace", "neurodata_type", "hed_schema_version")
+    if is_nwb_zarr(filepath):
+        groups = [attrs for _, attrs in iter_zarr_subgroups(Path(filepath, "general"))]
+    else:
+        with open_readable(filepath) as fp, h5py.File(fp, "r") as h5file:
+            h5general = h5file.get("general")
+            if not isinstance(h5general, h5py.Group):
+                return []
+            groups = [
+                {key: obj.attrs.get(key) for key in keys} for obj in h5general.values()
+            ]
+    for attrs in groups:
+        if (
+            _h5_attr_str(attrs.get("namespace")) == "ndx-hed"
+            and _h5_attr_str(attrs.get("neurodata_type")) == "HedLabMetaData"
+            and (value := _h5_attr_str(attrs.get("hed_schema_version")))
+        ):
+            value = value.strip()
+            if value.startswith("["):
+                versions = json.loads(value)
+            else:
+                versions = value.split(",")
+            return [v.strip() for v in versions if isinstance(v, str) and v.strip()]
     return []
 
 
@@ -287,10 +303,18 @@ def get_neurodata_types_to_modalities_map() -> dict[str, str]:
     return ndtypes
 
 
-@metadata_cache.memoize_path
+@memoize_path_unless_dir(metadata_cache)
 def get_neurodata_types(filepath: str | Path | Readable) -> list[str]:
-    with open_readable(filepath) as fp, h5py.File(fp, "r") as h5file:
-        all_pairs = _scan_neurodata_types(h5file)
+    if is_nwb_zarr(filepath):
+        # Without the root group, the NWBFile, which is left out below anyway
+        all_pairs = [
+            (attrs["neurodata_type"], attrs.get("description", None))
+            for _, attrs in iter_zarr_subgroups(Path(filepath), recursive=True)
+            if "neurodata_type" in attrs
+        ]
+    else:
+        with open_readable(filepath) as fp, h5py.File(fp, "r") as h5file:
+            all_pairs = _scan_neurodata_types(h5file)
 
     # so far descriptions are useless so let's just output actual names only
     # with a count if there is multiple
@@ -318,15 +342,27 @@ def _scan_neurodata_types(grp: h5py.File) -> list[tuple[Any, Any]]:
 
 def _get_pynwb_metadata(path: str | Path | Readable) -> dict[str, Any]:
     out = {}
-    with open_readable(path) as fp, h5py.File(fp, "r") as h5, NWBHDF5IO(
-        file=h5, load_namespaces=True
-    ) as io:
-        nwb = io.read()
+    fp = None
+    if isinstance(path, RemoteReadableAsset):
+        # A blob asset in the archive, which is in HDF5.  pynwb.read_nwb()
+        # takes no file object, so it is read from the one that the asset
+        # opens (see `RemoteReadableAsset.open()`).
+        # TODO: Read a remote NWB file stored as Zarr, which pynwb.read_nwb()
+        # can stream from its URL
+        fp = path.open()
+        nwb = NWBHDF5IO(file=h5py.File(fp, "r"), load_namespaces=True).read()
+    else:
+        # A local file: pynwb picks the IO class for the format, HDF5 or
+        # Zarr, itself
+        nwb = pynwb.read_nwb(path=str(path))
+    try:
         for key in metadata_nwb_file_fields:
             value = getattr(nwb, key)
-            if isinstance(value, h5py.Dataset):
+            if isinstance(value, h5py.Dataset) or (
+                is_nwb_zarr(path) and hasattr(value, "shape")
+            ):
                 # serialize into a basic container (list), since otherwise
-                # it would be a closed Dataset upon return
+                # it would be a closed Dataset (or Zarr array) upon return
                 value = list(value)
             if isinstance(value, (list, tuple)) and all(
                 isinstance(v, bytes) for v in value
@@ -378,6 +414,11 @@ def _get_pynwb_metadata(path: str | Path | Readable) -> dict[str, Any]:
 
         # Extract brain locations for anatomy metadata
         out["brain_locations"] = _get_brain_locations(nwb)
+    finally:
+        nwb.read_io.close()
+        if fp is not None:
+            # h5py does not close the file object that it was handed
+            fp.close()
 
     return out
 
@@ -678,9 +719,17 @@ def rename_nwb_external_files(metadata: list[dict], dandiset_path: str) -> None:
             d for d in meta["external_file_objects"] if d.get("field") == "data"
         ]
         if image_series:
-            with NWBHDF5IO(
-                dandiset_nwbfile_path, mode="r+", load_namespaces=True
-            ) as io:
+            open_io: HDMFIO
+            if is_nwb_zarr(dandiset_nwbfile_path):
+                # Avoid heavy import by importing within function:
+                from hdmf_zarr import NWBZarrIO
+
+                open_io = NWBZarrIO(dandiset_nwbfile_path, mode="r+")
+            else:
+                open_io = NWBHDF5IO(
+                    dandiset_nwbfile_path, mode="r+", load_namespaces=True
+                )
+            with open_io as io:
                 nwb = io.read()
                 pose_video_renames: dict[str, str] = {}
                 for ext_file_dict in image_series:
@@ -773,6 +822,17 @@ def _rename_external_images(nwbfile_path: str, external_images: list[dict]) -> N
     if not renames:
         return
 
+    if is_nwb_zarr(nwbfile_path):
+        # Avoid heavy import by importing within function:
+        import zarr
+
+        root = zarr.open_group(nwbfile_path, mode="r+")
+        for _, node in root.members(max_depth=None):
+            object_id = node.attrs.get("object_id")
+            if isinstance(node, zarr.Array) and object_id in renames:
+                node[...] = renames[object_id]
+        return
+
     def rename_if_matched(_name: str, obj: Any) -> None:
         if not isinstance(obj, h5py.Dataset):
             return
@@ -786,7 +846,7 @@ def _rename_external_images(nwbfile_path: str, external_images: list[dict]) -> N
         f.visititems(rename_if_matched)
 
 
-@validate_cache.memoize_path
+@memoize_path_unless_dir(validate_cache)
 def validate(path: str | Path, devel_debug: bool = False) -> list[ValidationResult]:
     """Run validation on a file and return errors
 
@@ -919,6 +979,9 @@ def ignore_benign_pynwb_warnings() -> None:
         "ignoring namespace '.*' because it already exists",
     ):
         warnings.filterwarnings("ignore", s, UserWarning)
+    warnings.filterwarnings(
+        "ignore", category=UserWarning, module="hdmf_zarr.backend_zarrv2"
+    )
     _ignored_benign_pynwb_warnings = True
 
 
@@ -927,6 +990,8 @@ def get_object_id(path: str | Path | Readable) -> Any:
 
     if not available -- would simply raise a corresponding exception
     """
+    if is_nwb_zarr(path):
+        return zarr_group_attrs(Path(path))["object_id"]
     with open_readable(path) as fp, h5py.File(fp, "r") as f:
         return f.attrs["object_id"]
 
@@ -984,8 +1049,18 @@ def copy_nwb_file(src: str | Path, dest: str | Path) -> str:
     return str(dest)
 
 
-@metadata_cache.memoize_path
+@memoize_path_unless_dir(metadata_cache)
 def nwb_has_external_links(filepath: str | Path | Readable) -> bool:
+    if is_nwb_zarr(filepath):
+        root = Path(filepath)
+        groups = [zarr_group_attrs(root)]
+        groups.extend(a for _, a in iter_zarr_subgroups(root, recursive=True))
+        # "zarr_link" before hdmf-zarr 0.14; "." is the same file
+        return any(
+            op.normpath(str(link.get("source", "."))) != "."
+            for attrs in groups
+            for link in attrs.get("_LINKS") or attrs.get("zarr_link") or []
+        )
     with open_readable(filepath) as f, h5py.File(f, "r") as fp:
         visited = set()
 

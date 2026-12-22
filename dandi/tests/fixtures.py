@@ -114,6 +114,16 @@ def simple1_nwb(
     )
 
 
+def _simple2_subject() -> pynwb.file.Subject:
+    return pynwb.file.Subject(
+        subject_id="mouse001",
+        date_of_birth=datetime(2016, 12, 1, tzinfo=tzutc()),
+        sex="U",
+        species="Mus musculus",
+        strain="C57BL/6J",
+    )
+
+
 @pytest.fixture(scope="session")
 def simple2_nwb(
     simple1_nwb_metadata: dict[str, Any], tmp_path_factory: pytest.TempPathFactory
@@ -121,15 +131,87 @@ def simple2_nwb(
     """With a subject"""
     return make_nwb_file(
         tmp_path_factory.mktemp("simple2") / "simple2.nwb",
-        subject=pynwb.file.Subject(
-            subject_id="mouse001",
-            date_of_birth=datetime(2016, 12, 1, tzinfo=tzutc()),
-            sex="U",
-            species="Mus musculus",
-            strain="C57BL/6J",
-        ),
+        subject=_simple2_subject(),
         **simple1_nwb_metadata,
     )
+
+
+#: The BIDS iEEG dataset that :file:`tools/nwb-zarr-test-data/run.py` writes,
+#: whose recording is an NWB file stored as Zarr v2 (by hdmf-zarr < 0.14)
+#: and uploads to DANDI:000027
+IEEG_NWB_ZARR_V2_URL = "dandi://dandi/000027@draft/ieeg-nwb-zarr/"
+
+#: The path of that NWB file stored as Zarr in the dataset
+IEEG_V2_NWB_ZARR_PATH = (
+    "sub-mouse001/ses-session1/ieeg/sub-mouse001_ses-session1_task-test_ieeg.nwb.zarr"
+)
+
+
+@pytest.fixture(scope="session")
+def bids_ieeg_v2(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The BIDS iEEG dataset at `IEEG_NWB_ZARR_V2_URL`, whose recording
+    (`IEEG_V2_NWB_ZARR_PATH`) is an NWB file stored as Zarr v2"""
+    if os.environ.get("DANDI_TESTS_NONETWORK"):
+        pytest.skip("no network settings")
+    # Avoid heavy import by importing within function:
+    from ..download import download
+
+    path = tmp_path_factory.mktemp("bids_ieeg_v2")
+    download(IEEG_NWB_ZARR_V2_URL, path)
+    return path / "ieeg-nwb-zarr"
+
+
+@pytest.fixture(scope="session")
+def simple2_nwb_zarr(
+    simple1_nwb_metadata: dict[str, Any], tmp_path_factory: pytest.TempPathFactory
+) -> Path:
+    """Like ``simple2_nwb``, but stored as Zarr; needs hdmf-zarr >= 0.14"""
+    hdmf_zarr = pytest.importorskip("hdmf_zarr", minversion="0.14")
+    path = tmp_path_factory.mktemp("simple2_zarr") / "simple2.nwb.zarr"
+    nwbfile = pynwb.NWBFile(subject=_simple2_subject(), **simple1_nwb_metadata)
+    with hdmf_zarr.NWBZarrIO(str(path), mode="w") as io:
+        io.write(nwbfile)
+    return path
+
+
+@pytest.fixture()
+def nwb_zarr_with_media(tmp_path: Path) -> Path:
+    """An NWB file stored as Zarr (v3) whose ImageSeries and ExternalImage
+    refer to media files beside it, by relative paths"""
+    hdmf_zarr = pytest.importorskip("hdmf_zarr", minversion="0.14")
+    source = tmp_path / "source"
+    (source / "media").mkdir(parents=True)
+    # `organize` only relocates the files
+    (source / "media" / "video.mp4").write_bytes(b"not decoded")
+    (source / "media" / "image.png").write_bytes(MINIMAL_PNG)
+    nwbfile = pynwb.NWBFile(
+        "session with media",
+        "media-session",
+        datetime(2020, 1, 1, tzinfo=timezone.utc),
+        subject=Subject(subject_id="mouse001", species="Mus musculus", sex="M"),
+    )
+    nwbfile.add_acquisition(
+        ImageSeries(
+            name="video",
+            format="external",
+            external_file=["media/video.mp4"],
+            starting_frame=[0],
+            timestamps=[0.0],
+        )
+    )
+    nwbfile.add_acquisition(
+        Images(
+            name="images",
+            description="Images referenced by path",
+            images=[
+                ExternalImage(name="image", data="media/image.png", image_format="PNG")
+            ],
+        )
+    )
+    path = source / "session.nwb.zarr"
+    with hdmf_zarr.NWBZarrIO(str(path), mode="w") as io:
+        io.write(nwbfile)
+    return path
 
 
 @pytest.fixture(scope="session")

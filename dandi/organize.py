@@ -1155,7 +1155,7 @@ ORGANIZED_FILENAME_REGEX = (
     rf"(_ses-{LABELREGEX})?"
     rf"(_(tis|slice|cell|desc|probe|obj)-{LABELREGEX})*"
     r"(_[a-z]+(\+[a-z]+)*)?"
-    r"\.nwb"
+    rf"({'|'.join(map(re.escape, NWB_EXTENSIONS))})"
 )
 ORGANIZED_FOLDER_REGEX = rf"sub-{LABELREGEX}"
 

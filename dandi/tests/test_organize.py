@@ -501,6 +501,7 @@ def test_image_organize_common(
     [
         ("XCaMPgf/XCaMPgf_ANM471996_cell01.dat", []),
         ("sub-RAT123/sub-RAT123.nwb", []),
+        ("sub-RAT123/sub-RAT123.nwb.zarr", []),
         ("sub-RAT123/sub-RAT123_desc-label.nwb", []),  # _desc- is supported now
         (
             "sub-RAT123/sub-RAT123_notsupported-irrelevant.nwb",

@@ -11,6 +11,7 @@ from dandischema import models
 from .core import add_common_metadata, prepare_metadata
 from .util import process_ndtypes
 from .. import get_logger
+from .._zarr_utils import is_nwb_zarr, memoize_path_unless_dir
 from ..consts import NWB_EXTENSIONS, metadata_all_fields
 from ..files import bids, dandi_file, find_bids_dataset_description
 from ..misctypes import DUMMY_DANDI_ETAG, Digest, LocalReadableFile, Readable
@@ -28,7 +29,7 @@ lgr = get_logger()
 
 
 # Disable this for clean hacking
-@metadata_cache.memoize_path
+@memoize_path_unless_dir(metadata_cache)
 def get_metadata(
     path: str | Path | Readable, digest: Digest | None = None
 ) -> dict[str, Any]:
@@ -84,14 +85,17 @@ def get_metadata(
                     else:
                         meta[key] = value
 
+    nwb: str | Path | Readable = r
+    if isinstance(r, LocalReadableFile) and is_nwb_zarr(r.filepath):
+        nwb = r.filepath
     if r.get_filename().lower().endswith(NWB_EXTENSIONS):
-        if nwb_has_external_links(r):
+        if nwb_has_external_links(nwb):
             raise NotImplementedError(
                 f"NWB files with external links are not supported: {r}"
             )
 
         # First read out possibly available versions of specifications for NWB(:N)
-        meta["nwb_version"] = get_nwb_version(r)
+        meta["nwb_version"] = get_nwb_version(nwb)
 
         # PyNWB might fail to load because of missing extensions.
         # There is a new initiative of establishing registry of such extensions.
@@ -105,7 +109,7 @@ def get_metadata(
         tried_imports = set()
         while True:
             try:
-                meta.update(_get_pynwb_metadata(r))
+                meta.update(_get_pynwb_metadata(nwb))
                 break
             except KeyError as exc:  # ATM there is
                 lgr.debug("Failed to read %s: %s", r, exc)
@@ -128,7 +132,7 @@ def get_metadata(
                 tried_imports.add(import_mod)
                 __import__(import_mod)
 
-        meta["nd_types"] = get_neurodata_types(r)
+        meta["nd_types"] = get_neurodata_types(nwb)
     if not meta:
         raise RuntimeError(
             f"Unable to get metadata from non-BIDS, non-NWB asset: `{path}`."

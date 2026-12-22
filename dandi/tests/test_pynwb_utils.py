@@ -2,25 +2,36 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime, timezone
-from pathlib import Path
+import json
+from pathlib import Path, PurePosixPath
 import re
+import sys
 from types import SimpleNamespace
 from typing import Any, NoReturn
+from unittest.mock import Mock
 
 import h5py
 import numpy as np
-from pynwb import NWBHDF5IO, NWBFile, TimeSeries
+from pynwb import NWBHDF5IO, NWBFile, TimeSeries, read_nwb
 import pytest
 from pytest_mock import MockerFixture
 
+from .._zarr_utils import is_nwb_zarr
+from ..misctypes import RemoteReadableAsset
 from ..pynwb_utils import (
+    _get_image_series,
+    _get_pynwb_metadata,
     _rename_pose_estimation_original_videos,
     _sanitize_nwb_version,
+    get_neurodata_types,
     get_nwb_extensions,
     get_nwb_hed_versions,
+    get_nwb_version,
+    get_object_id,
     nwb_has_external_links,
     rename_nwb_external_files,
 )
+from ..pynwb_utils import validate as pynwb_validate
 
 
 def test_pynwb_io(simple1_nwb: Path) -> None:
@@ -182,6 +193,39 @@ def test_rename_nwb_external_files_updates_pose_references(
     assert nwb_io.call_args.kwargs == {"mode": "r+", "load_namespaces": True}
 
 
+@pytest.mark.ai_generated
+def test_rename_nwb_external_files_nwb_zarr(nwb_zarr_with_media: Path) -> None:
+    """The paths of external media files are updated in an NWB file stored as
+    Zarr (v3)"""
+
+    def external_file_objects() -> list[dict]:
+        nwbfile = read_nwb(path=str(nwb_zarr_with_media))
+        try:
+            return _get_image_series(nwbfile)
+        finally:
+            nwbfile.read_io.close()
+
+    objects = external_file_objects()
+    for ob in objects:
+        ob["external_files_renamed"] = [
+            PurePosixPath("renamed", f.name) for f in ob["external_files"]
+        ]
+    metadata = [
+        {
+            "path": str(nwb_zarr_with_media),
+            "dandi_path": nwb_zarr_with_media.name,
+            "external_file_objects": objects,
+        }
+    ]
+
+    rename_nwb_external_files(metadata, str(nwb_zarr_with_media.parent))
+
+    assert {ob["name"]: ob["external_files"] for ob in external_file_objects()} == {
+        "video": [PurePosixPath("renamed/video.mp4")],
+        "image": [PurePosixPath("renamed/image.png")],
+    }
+
+
 def test_nwb_has_external_links(tmp_path):
     # Create the base data
     start_time = datetime(2017, 4, 3, 11, tzinfo=timezone.utc)
@@ -302,6 +346,32 @@ def test_get_nwb_hed_versions(
 
 
 @pytest.mark.ai_generated
+def test_get_nwb_hed_versions_zarr(tmp_path: Path) -> None:
+    """HED schema versions are read from an NWB file stored as Zarr."""
+    path = tmp_path / "test.nwb.zarr"
+    assert get_nwb_hed_versions(tmp_path) == []
+    for group, attributes in [
+        ("", {}),
+        ("general", {}),
+        (
+            "general/hed_schema",
+            {
+                "namespace": "ndx-hed",
+                "neurodata_type": "HedLabMetaData",
+                "hed_schema_version": "8.4.0,score_2.1.0",
+            },
+        ),
+    ]:
+        (path / group).mkdir(parents=True, exist_ok=True)
+        (path / group / "zarr.json").write_text(
+            json.dumps(
+                {"zarr_format": 3, "node_type": "group", "attributes": attributes}
+            )
+        )
+    assert get_nwb_hed_versions(path) == ["8.4.0", "score_2.1.0"]
+
+
+@pytest.mark.ai_generated
 def test_get_nwb_hed_versions_none(tmp_path: Path) -> None:
     """Files without ndx-hed HedLabMetaData declare no HED versions."""
     h5path = tmp_path / "test.nwb"
@@ -311,3 +381,58 @@ def test_get_nwb_hed_versions_none(tmp_path: Path) -> None:
     with h5py.File(h5path, "a") as f:
         f.create_group("general/devices")
     assert get_nwb_hed_versions(h5path) == []
+
+
+@pytest.mark.ai_generated
+def test_get_pynwb_metadata_remote_asset(simple2_nwb: Path) -> None:
+    """A remote asset is read from the file object that it opens"""
+    fp = simple2_nwb.open("rb")
+    readable = Mock(spec=RemoteReadableAsset)
+    readable.open.return_value = fp
+    assert _get_pynwb_metadata(readable) == _get_pynwb_metadata(simple2_nwb)
+    assert fp.closed
+
+
+@pytest.mark.ai_generated
+def test_nwb_zarr(simple2_nwb_zarr: Path) -> None:
+    """NWB files stored as Zarr are read like those in HDF5"""
+    assert is_nwb_zarr(simple2_nwb_zarr)
+    assert get_nwb_version(simple2_nwb_zarr)
+    assert re.fullmatch(r"[0-9a-f-]{36}", get_object_id(simple2_nwb_zarr))
+    assert "Subject" in get_neurodata_types(simple2_nwb_zarr)
+    assert get_nwb_extensions(simple2_nwb_zarr) == {}
+    assert not nwb_has_external_links(simple2_nwb_zarr)
+    assert _get_pynwb_metadata(simple2_nwb_zarr)["subject_id"] == "mouse001"
+    assert pynwb_validate(simple2_nwb_zarr) == []
+
+
+@pytest.mark.ai_generated
+def test_nwb_zarr_v2_groups(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The groups of an NWB file stored as Zarr v2 are read from their JSON
+    metadata, without zarr-python, which rejects the arrays of those written
+    by hdmf-zarr < 0.14"""
+    monkeypatch.setitem(sys.modules, "zarr", None)
+    path = tmp_path / "test.nwb.zarr"
+    link = {"source": "../other.nwb.zarr", "path": "/acquisition/ts"}
+    for group, attributes in [
+        ("", {"nwb_version": "2.7.0", "object_id": "id", "neurodata_type": "NWBFile"}),
+        ("acquisition", {}),
+        ("acquisition/ts", {"neurodata_type": "TimeSeries", "zarr_link": [link]}),
+        ("specifications", {}),
+        ("specifications/ndx-example", {}),
+        ("specifications/ndx-example/0.1.0", {}),
+        ("specifications/ndx-example/0.2.0", {}),
+    ]:
+        (path / group).mkdir(parents=True, exist_ok=True)
+        (path / group / ".zgroup").write_text(json.dumps({"zarr_format": 2}))
+        if attributes:
+            (path / group / ".zattrs").write_text(json.dumps(attributes))
+    # An array is no group
+    (path / "acquisition" / "ts" / "data").mkdir()
+    (path / "acquisition" / "ts" / "data" / ".zarray").write_text("{}")
+    assert get_nwb_version(path) == "2.7.0"
+    assert get_object_id(path) == "id"
+    assert get_neurodata_types(path) == ["TimeSeries"]
+    assert get_nwb_extensions(path) == {"ndx-example": "0.2.0"}
+    assert get_nwb_hed_versions(path) == []
+    assert nwb_has_external_links(path)
