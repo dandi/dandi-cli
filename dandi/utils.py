@@ -252,7 +252,7 @@ _VCS_NAMES = {".git", ".gitattributes", ".svn", ".bzr", ".hg"}
 
 
 def find_files(
-    regex: str,
+    regex: str | None,
     paths: AnyPath | Iterable[AnyPath] = os.curdir,
     exclude: str | None = None,
     exclude_dotfiles: bool = True,
@@ -261,13 +261,15 @@ def find_files(
     exclude_datalad: bool = False,
     dirs: bool = False,
     dirs_avoid: str | None = None,
+    extensions: tuple[str, ...] | None = None,
 ) -> Iterator[str]:
     """Generator to find files matching regex
 
     Parameters
     ----------
-    regex: string
-      Regex to search target files. Is not applied to filter out directories
+    regex: string, optional
+      Regex to search target files. Is not applied to filter out directories.
+      `None` if the files are selected by ``extensions`` alone
     paths: string or list, optional
       Directories or files to search among (directories are searched recursively)
     exclude: string, optional
@@ -285,7 +287,14 @@ def find_files(
     dirs_avoid: string, optional
       Regex for directories to not rercurse under (they might still be reported
       if `dirs=True`)
+    extensions: tuple of strings, optional
+      If given, only paths ending with one of these are target files
     """
+
+    def _is_target_file(path: str) -> bool:
+        if extensions is not None and not path.endswith(extensions):
+            return False
+        return regex is None or bool(re.search(regex, path))
 
     def exclude_path(path: str) -> bool:
         path = path.rstrip(op.sep)
@@ -299,7 +308,7 @@ def find_files(
         return False
 
     def good_file(path: str) -> bool:
-        return bool(re.search(regex, path)) and not exclude_path(path)
+        return _is_target_file(path) and not exclude_path(path)
 
     if not isinstance(paths, (str, Path)):
         for path in paths:
@@ -314,6 +323,7 @@ def find_files(
                     exclude_datalad=exclude_datalad,
                     dirs=dirs,
                     dirs_avoid=dirs_avoid,
+                    extensions=extensions,
                 )
             elif good_file(str(path)):
                 yield str(path)
@@ -341,7 +351,7 @@ def find_files(
                 ):
                     del dirnames[i]
         strpaths = [op.join(dirpath, name) for name in names]
-        for p in filter(re.compile(regex).search, strpaths):
+        for p in filter(_is_target_file, strpaths):
             if not exclude_path(p):
                 if op.islink(p) and op.isdir(p):
                     lgr.warning(

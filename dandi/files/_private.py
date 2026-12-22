@@ -10,6 +10,7 @@ import weakref
 from dandi.consts import (
     BIDS_DATASET_DESCRIPTION,
     IMAGE_FILE_EXTENSIONS,
+    NWB_EXTENSIONS,
     VIDEO_FILE_EXTENSIONS,
     ZARR_EXTENSIONS,
 )
@@ -51,7 +52,7 @@ class DandiFileType(Enum):
             path
         ):
             return DandiFileType.BIDS_DATASET_DESCRIPTION
-        elif path.suffix == ".nwb":
+        elif path.name.endswith(NWB_EXTENSIONS):
             return DandiFileType.NWB
         elif path.suffix in VIDEO_FILE_EXTENSIONS:
             return DandiFileType.VIDEO
