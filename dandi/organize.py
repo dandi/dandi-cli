@@ -27,7 +27,7 @@ import uuid
 import ruamel.yaml
 
 from . import get_logger
-from .consts import NWB_EXTENSIONS, NWB_FILE_REGEX, dandi_layout_fields
+from .consts import NWB_EXTENSIONS, dandi_layout_fields
 from .dandiset import Dandiset
 from .exceptions import OrganizeImpossibleError
 from .utils import (
@@ -36,7 +36,7 @@ from .utils import (
     copy_file,
     delayed,
     ensure_datetime,
-    find_files,
+    find_files_with_extensions,
     flattened,
     is_url,
     load_jsonl,
@@ -886,7 +886,7 @@ def organize(
         metadata = load_jsonl(paths[0])
         link_test_file = metadata[0]["path"]
     else:
-        paths = list(find_files(NWB_FILE_REGEX, paths=paths))
+        paths = list(find_files_with_extensions(NWB_EXTENSIONS, paths=paths))
         duplicates = [path for path, count in Counter(paths).items() if count > 1]
         if duplicates:
             msg = ", ".join(duplicates[:3])

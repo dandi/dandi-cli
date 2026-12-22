@@ -6,6 +6,7 @@ import logging
 import os.path as op
 from pathlib import Path
 import time
+from typing import Any
 
 import pytest
 import requests
@@ -21,6 +22,7 @@ from ..utils import (
     ensure_datetime,
     ensure_strtime,
     find_files,
+    find_files_with_extensions,
     flatten,
     flattened,
     get_instance,
@@ -64,6 +66,34 @@ def test_find_files() -> None:
         assert op.basename(f).startswith("test_")
 
     # TODO: more tests
+
+
+@pytest.mark.ai_generated
+def test_find_files_with_extensions(tmp_path: Path) -> None:
+    subdir = tmp_path / "subdir"
+    subdir.mkdir()
+    for name in ("a.nwb", "b.txt", "c.nwb.bak", ".hidden.nwb"):
+        (tmp_path / name).touch()
+    (subdir / "d.nwb").touch()
+    (subdir / "e.h5").touch()
+
+    def found(extensions: tuple[str, ...], paths: Any) -> list[str]:
+        return sorted(
+            op.relpath(p, tmp_path)
+            for p in find_files_with_extensions(extensions, paths)
+        )
+
+    assert found((".nwb",), tmp_path) == ["a.nwb", op.join("subdir", "d.nwb")]
+    assert found((".nwb", ".h5"), tmp_path) == [
+        "a.nwb",
+        op.join("subdir", "d.nwb"),
+        op.join("subdir", "e.h5"),
+    ]
+    # Paths to files are selected the same way as the files under directories
+    assert found((".nwb",), [tmp_path / "a.nwb", tmp_path / "b.txt", subdir]) == [
+        "a.nwb",
+        op.join("subdir", "d.nwb"),
+    ]
 
 
 def test_find_files_dotfiles(tmp_path: Path) -> None:

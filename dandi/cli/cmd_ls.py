@@ -7,7 +7,7 @@ from dandischema import models
 
 from .base import devel_option, lgr, map_to_click_exceptions
 from .formatter import JSONFormatter, JSONLinesFormatter, PYOUTFormatter, YAMLFormatter
-from ..consts import NWB_FILE_REGEX, ZARR_EXTENSIONS, metadata_all_fields
+from ..consts import NWB_EXTENSIONS, ZARR_EXTENSIONS, metadata_all_fields
 from ..dandiapi import BaseRemoteZarrAsset
 from ..dandiarchive import (
     AssetZarrEntryURL,
@@ -18,7 +18,7 @@ from ..dandiarchive import (
 from ..dandiset import Dandiset
 from ..misctypes import Digest
 from ..support.pyout import PYOUT_SHORT_NAMES, PYOUT_SHORT_NAMES_rev
-from ..utils import find_files, is_url
+from ..utils import find_files_with_extensions, is_url
 
 # TODO: all the recursion options etc
 
@@ -164,7 +164,7 @@ def ls(
                 # For now we support only individual files
                 yield path
                 if recursive:
-                    yield from find_files(NWB_FILE_REGEX, path)
+                    yield from find_files_with_extensions(NWB_EXTENSIONS, path)
 
     if format == "auto":
         format = "yaml" if any(urls) or (len(paths) == 1 and not recursive) else "pyout"

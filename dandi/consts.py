@@ -202,9 +202,6 @@ ZARR_EXTENSIONS = [".ngff", ".zarr"]
 #: Extensions of NWB files
 NWB_EXTENSIONS = (".nwb",)
 
-#: Regular expression matching the paths of NWB files, for `find_files()`
-NWB_FILE_REGEX = r"\.nwb\Z"
-
 #: Extensions (compared case-insensitively) of HDF5-based files (such as NWB),
 #: which `RemoteReadableAsset.open()` reads with remfile
 HDF5_FILE_EXTENSIONS = (".nwb", ".h5", ".hdf5")
