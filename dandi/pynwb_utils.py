@@ -12,7 +12,7 @@ metadata from NWB files using PyNWB. Features include:
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from datetime import timedelta
 from functools import wraps
@@ -38,7 +38,7 @@ from pynwb.base import ExternalImage
 import semantic_version
 
 from . import __version__, get_logger
-from ._zarr_utils import iter_zarr_subgroups, zarr_group_attrs
+from ._zarr_v2_utils import iter_zarr_v2_subgroups, zarr_v2_group_attrs
 from .consts import (
     IMAGE_FILE_EXTENSIONS,
     VIDEO_FILE_EXTENSIONS,
@@ -116,6 +116,38 @@ def memoize_path_unless_dir(cache: PersistentCache) -> Callable[[F], F]:
     return decorator
 
 
+def _zarr_group_attrs(dirpath: Path) -> dict[str, Any]:
+    """The attributes of the Zarr group at ``dirpath``"""
+    if (attrs := zarr_v2_group_attrs(dirpath)) is not None:
+        return attrs
+    # Avoid heavy import by importing within function:
+    import zarr
+
+    return dict(zarr.open_group(dirpath, mode="r").attrs)
+
+
+def _iter_zarr_subgroups(
+    dirpath: Path, recursive: bool = False
+) -> Iterator[tuple[Path, dict[str, Any]]]:
+    """Yield the path and attributes of each group in the Zarr group at
+    ``dirpath`` (if there is such a directory), and of all groups below them
+    if ``recursive``"""
+    if not dirpath.is_dir():
+        return
+    if zarr_v2_group_attrs(dirpath) is not None:
+        yield from iter_zarr_v2_subgroups(dirpath, recursive)
+        return
+    # Avoid heavy import by importing within function:
+    import zarr
+
+    members = zarr.open_group(dirpath, mode="r").members(
+        max_depth=None if recursive else 0
+    )
+    for name, node in sorted(members, key=lambda member: member[0]):
+        if isinstance(node, zarr.Group):
+            yield dirpath / name, dict(node.attrs)
+
+
 def _sanitize_nwb_version(
     v: Any,
     filename: str | Path | None = None,
@@ -174,7 +206,7 @@ def get_nwb_version(
     _sanitize: Callable[[Any], str] = _sanitize_nwb_version if sanitize else str
 
     if is_nwb_zarr(filepath):
-        attrs = zarr_group_attrs(Path(filepath)) or {}
+        attrs = _zarr_group_attrs(Path(filepath))
         if "nwb_version" in attrs:
             return _sanitize(attrs["nwb_version"])
         lgr.debug("%s has no nwb_version", filepath)
@@ -221,8 +253,10 @@ def get_nwb_extensions(filepath: str | Path | Readable) -> dict[str, str]:
     """
     namespaces: dict[str, list[str]] = {}
     if is_nwb_zarr(filepath):
-        for ns_path, _ in iter_zarr_subgroups(Path(filepath, "specifications")):
-            namespaces[ns_path.name] = [p.name for p, _ in iter_zarr_subgroups(ns_path)]
+        for ns_path, _ in _iter_zarr_subgroups(Path(filepath, "specifications")):
+            namespaces[ns_path.name] = [
+                p.name for p, _ in _iter_zarr_subgroups(ns_path)
+            ]
     else:
         with open_readable(filepath) as fp, h5py.File(fp, "r") as h5file:
             if (specs := h5file.get("specifications")) is not None:
@@ -264,7 +298,7 @@ def get_nwb_hed_versions(filepath: str | Path | Readable) -> list[str]:
     """
     keys = ("namespace", "neurodata_type", "hed_schema_version")
     if is_nwb_zarr(filepath):
-        groups = [attrs for _, attrs in iter_zarr_subgroups(Path(filepath, "general"))]
+        groups = [attrs for _, attrs in _iter_zarr_subgroups(Path(filepath, "general"))]
     else:
         with open_readable(filepath) as fp, h5py.File(fp, "r") as h5file:
             h5general = h5file.get("general")
@@ -343,7 +377,7 @@ def get_neurodata_types(filepath: str | Path | Readable) -> list[str]:
         # Without the root group, the NWBFile, which is left out below anyway
         all_pairs = [
             (attrs["neurodata_type"], attrs.get("description", None))
-            for _, attrs in iter_zarr_subgroups(Path(filepath), recursive=True)
+            for _, attrs in _iter_zarr_subgroups(Path(filepath), recursive=True)
             if "neurodata_type" in attrs
         ]
     else:
@@ -1015,7 +1049,7 @@ def get_object_id(path: str | Path | Readable) -> Any:
     if not available -- would simply raise a corresponding exception
     """
     if is_nwb_zarr(path):
-        return (zarr_group_attrs(Path(path)) or {})["object_id"]
+        return _zarr_group_attrs(Path(path))["object_id"]
     with open_readable(path) as fp, h5py.File(fp, "r") as f:
         return f.attrs["object_id"]
 
@@ -1077,8 +1111,8 @@ def copy_nwb_file(src: str | Path, dest: str | Path) -> str:
 def nwb_has_external_links(filepath: str | Path | Readable) -> bool:
     if is_nwb_zarr(filepath):
         root = Path(filepath)
-        groups = [zarr_group_attrs(root) or {}]
-        groups.extend(a for _, a in iter_zarr_subgroups(root, recursive=True))
+        groups = [_zarr_group_attrs(root)]
+        groups.extend(a for _, a in _iter_zarr_subgroups(root, recursive=True))
         # "zarr_link" before hdmf-zarr 0.14; "." is the same file
         return any(
             op.normpath(str(link.get("source", "."))) != "."

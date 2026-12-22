@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path, PurePosixPath
 import re
+import sys
 from types import SimpleNamespace
 from typing import Any, NoReturn
 
@@ -391,3 +392,35 @@ def test_nwb_zarr(simple2_nwb_zarr: Path) -> None:
     assert not nwb_has_external_links(simple2_nwb_zarr)
     assert _get_pynwb_metadata(simple2_nwb_zarr)["subject_id"] == "mouse001"
     assert pynwb_validate(simple2_nwb_zarr) == []
+
+
+@pytest.mark.ai_generated
+def test_nwb_zarr_v2_groups(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The groups of an NWB file stored as Zarr v2 are read from their JSON
+    metadata, without zarr-python, which rejects the arrays of those written
+    by hdmf-zarr < 0.14"""
+    monkeypatch.setitem(sys.modules, "zarr", None)
+    path = tmp_path / "test.nwb.zarr"
+    link = {"source": "../other.nwb.zarr", "path": "/acquisition/ts"}
+    for group, attributes in [
+        ("", {"nwb_version": "2.7.0", "object_id": "id", "neurodata_type": "NWBFile"}),
+        ("acquisition", {}),
+        ("acquisition/ts", {"neurodata_type": "TimeSeries", "zarr_link": [link]}),
+        ("specifications", {}),
+        ("specifications/ndx-example", {}),
+        ("specifications/ndx-example/0.1.0", {}),
+        ("specifications/ndx-example/0.2.0", {}),
+    ]:
+        (path / group).mkdir(parents=True, exist_ok=True)
+        (path / group / ".zgroup").write_text(json.dumps({"zarr_format": 2}))
+        if attributes:
+            (path / group / ".zattrs").write_text(json.dumps(attributes))
+    # An array is no group
+    (path / "acquisition" / "ts" / "data").mkdir()
+    (path / "acquisition" / "ts" / "data" / ".zarray").write_text("{}")
+    assert get_nwb_version(path) == "2.7.0"
+    assert get_object_id(path) == "id"
+    assert get_neurodata_types(path) == ["TimeSeries"]
+    assert get_nwb_extensions(path) == {"ndx-example": "0.2.0"}
+    assert get_nwb_hed_versions(path) == []
+    assert nwb_has_external_links(path)
