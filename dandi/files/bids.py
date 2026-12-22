@@ -249,8 +249,7 @@ class BIDSDatasetDescriptionAsset(LocalFileAsset):
                                 f"`{dandiset_metadata_file}`. "
                                 f"Add the following line to `.bidsignore`:\n"
                                 f"{dandiset_metadata_file}\n"
-                                f"`dandi download --bids yes` does that when it "
-                                f"downloads `{dandiset_metadata_file}`."
+                                f"`dandi upload` does that on its own."
                             ),
                         )
                         v_results_extended.append(hint)

@@ -7,7 +7,7 @@ import pytest
 
 from ..cmd_download import download
 from ...consts import dandiset_metadata_file, known_instances
-from ...download import DownloadBIDS, DownloadExisting, DownloadFormat, PathType
+from ...download import DownloadExisting, DownloadFormat, PathType
 
 DEFAULT_DOWNLOAD_KWARGS = {
     "existing": DownloadExisting.ERROR,
@@ -20,7 +20,6 @@ DEFAULT_DOWNLOAD_KWARGS = {
     "sync": None,
     "zarr_filters": (),
     "path_type": PathType.EXACT,
-    "bids": DownloadBIDS.AUTO,
 }
 
 
@@ -137,13 +136,3 @@ def test_download_url_instance_conflict(mocker):
         == "http://localhost:8000/api/dandisets/123456/ does not point to 'dandi' instance"
     )
     mock_download.assert_not_called()
-
-
-@pytest.mark.ai_generated
-def test_download_bids(mocker):
-    mock_download = mocker.patch("dandi.download.download")
-    r = CliRunner().invoke(download, ["--bids", "yes"])
-    assert r.exit_code == 0
-    mock_download.assert_called_once_with(
-        (), os.curdir, **{**DEFAULT_DOWNLOAD_KWARGS, "bids": DownloadBIDS.YES}
-    )

@@ -29,6 +29,8 @@ from packaging.version import Version
 
 from . import __version__, lgr
 from .consts import (
+    BIDS_DATASET_DESCRIPTION,
+    BIDS_IGNORE_FILE,
     DOWNLOAD_SUFFIX,
     DRAFT,
     DandiInstance,
@@ -47,6 +49,7 @@ from .files import (
     LocalDirectoryAsset,
     ZarrAsset,
 )
+from .files.bids import is_bids_dataset_description
 from .misctypes import Digest
 from .support import pyout as pyouts
 from .support.pyout import naturalsize
@@ -88,6 +91,42 @@ def _partition_upload_assets(
             candidate = ancestor
         collapsed.add(candidate)
     return selected, sorted(collapsed)
+
+
+def _ensure_bidsignore_entry(
+    dataset_path: Path, entry: str = dandiset_metadata_file
+) -> bool:
+    """
+    Ensure that the :file:`.bidsignore` file in ``dataset_path`` lists
+    ``entry``, creating the file or appending to it as needed.  Returns whether
+    the file was changed.
+    """
+    bidsignore = dataset_path / BIDS_IGNORE_FILE
+    try:
+        content = bidsignore.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        content = None
+    if content is not None and any(
+        line.strip() in (entry, f"/{entry}") for line in content.splitlines()
+    ):
+        return False
+    if content is None:
+        lgr.info(
+            "Creating %s listing %s, so that BIDS validation ignores the latter",
+            bidsignore,
+            entry,
+        )
+        content = ""
+    else:
+        lgr.info(
+            "Appending %s to existing %s, so that BIDS validation ignores it",
+            entry,
+            bidsignore,
+        )
+        if content and not content.endswith("\n"):
+            content += "\n"
+    bidsignore.write_text(f"{content}{entry}\n", encoding="utf-8")
+    return True
 
 
 def _check_dandidownload_paths(dfile: DandiFile) -> None:
@@ -273,6 +312,23 @@ def upload(
 
         if not paths:
             paths = [dandiset.path]
+
+        # dandiset.yaml is not part of a BIDS dataset, so, if the Dandiset is
+        # one, have BIDS validators (ours, and any the user runs directly)
+        # ignore it, and upload .bidsignore even if `paths` do not cover it
+        if is_bids_dataset_description(dandiset.path_obj / BIDS_DATASET_DESCRIPTION):
+            try:
+                bidsignore_changed = _ensure_bidsignore_entry(dandiset.path_obj)
+            except OSError as e:
+                lgr.warning(
+                    "Could not add %s to %s: %s",
+                    dandiset_metadata_file,
+                    dandiset.path_obj / BIDS_IGNORE_FILE,
+                    e,
+                )
+            else:
+                if bidsignore_changed:
+                    paths = [*paths, dandiset.path_obj / BIDS_IGNORE_FILE]
 
         # DO NOT FACTOR OUT THIS VARIABLE!  It stores any
         # BIDSDatasetDescriptionAsset instances for the Dandiset, which need to

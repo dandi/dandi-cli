@@ -39,8 +39,6 @@ import requests
 
 from . import get_logger
 from .consts import (
-    BIDS_DATASET_DESCRIPTION,
-    BIDS_IGNORE_FILE,
     DOWNLOAD_SUFFIX,
     MTIME_TOLERANCE,
     RETRY_STATUSES,
@@ -96,22 +94,6 @@ class PathType(StrEnum):
     GLOB = "glob"
 
 
-class DownloadBIDS(StrEnum):
-    """
-    Whether to treat a downloaded Dandiset as a BIDS dataset, i.e., whether to
-    list :file:`dandiset.yaml` in the :file:`.bidsignore` file next to it, so
-    that BIDS validation does not flag :file:`dandiset.yaml` as an extraneous
-    file
-    """
-
-    #: Treat the Dandiset as a BIDS dataset if it has a
-    #: :file:`dataset_description.json` file at its root, either in the archive
-    #: or locally
-    AUTO = "auto"
-    YES = "yes"
-    NO = "no"
-
-
 def download(
     urls: str | Sequence[str],
     output_dir: str | Path,
@@ -126,7 +108,6 @@ def download(
     sync: bool | SyncMode | None = False,
     zarr_filters: Sequence[str] = (),
     path_type: PathType = PathType.EXACT,
-    bids: DownloadBIDS = DownloadBIDS.AUTO,
 ) -> None:
     # TODO: unduplicate with upload. For now stole from that one
     # We will again use pyout to provide a neat table summarizing our progress
@@ -196,7 +177,6 @@ def download(
             jobs_per_zarr=jobs_per_zarr,
             on_error="yield" if format is DownloadFormat.PYOUT else "raise",
             zarr_filters=explicit_zarr_filters,
-            bids=bids,
             **kw,
         )
         for purl in parsed_urls
@@ -239,10 +219,6 @@ def download(
                 out(p4e(rec))
     else:
         raise AssertionError(f"Unhandled DownloadFormat member: {format!r}")
-
-    # Only now, as a `.bidsignore` downloaded as an asset would overwrite ours
-    for dl in downloaders:
-        dl.ensure_bidsignore()
 
     if sync:
         # Normalize legacy bool True to SyncMode.ASK
@@ -313,13 +289,6 @@ class Downloader:
     assets_it: IteratorWithAggregation | None = None
     yield_generator_for_fields: tuple[str, ...] | None = None
     asset_download_paths: set[str] = field(init=False, default_factory=set)
-    #: Whether to list :file:`dandiset.yaml` in :file:`.bidsignore`
-    bids: DownloadBIDS = DownloadBIDS.AUTO
-    #: Whether this download was to produce :file:`dandiset.yaml`
-    dandiset_yaml_requested: bool = field(init=False, default=False)
-    #: Whether the remote Dandiset has :file:`dataset_description.json` at its
-    #: root; determined only if `bids` is `DownloadBIDS.AUTO`
-    remote_is_bids: bool = field(init=False, default=False)
 
     def __post_init__(self, output_dir: str | Path) -> None:
         # TODO: if we are ALREADY in a dandiset - we can validate that it is
@@ -341,41 +310,6 @@ class Downloader:
 
     def is_dandiset_yaml(self) -> bool:
         return isinstance(self.url, AssetItemURL) and self.url.path == "dandiset.yaml"
-
-    def ensure_bidsignore(self) -> None:
-        """
-        If the downloaded Dandiset is to be treated as a BIDS dataset (see
-        `DownloadBIDS`), list the downloaded :file:`dandiset.yaml` in the
-        :file:`.bidsignore` file next to it.  To be called once all the
-        downloads have finished.
-        """
-        if (
-            self.bids is DownloadBIDS.NO
-            or not self.dandiset_yaml_requested
-            or not (self.output_path / dandiset_metadata_file).exists()
-        ):
-            return
-        if self.bids is DownloadBIDS.AUTO and not (
-            self.remote_is_bids
-            or (self.output_path / BIDS_DATASET_DESCRIPTION).exists()
-        ):
-            return
-        try:
-            added = _ensure_bidsignore_entry(self.output_path)
-        except OSError as e:
-            lgr.warning(
-                "Could not add %s to %s: %s",
-                dandiset_metadata_file,
-                self.output_path / BIDS_IGNORE_FILE,
-                e,
-            )
-        else:
-            if added:
-                lgr.info(
-                    "Added %s to %s",
-                    dandiset_metadata_file,
-                    self.output_path / BIDS_IGNORE_FILE,
-                )
 
     def download_generator(self) -> Iterator[dict]:
         """
@@ -405,14 +339,6 @@ class Downloader:
                         "path": str(self.output_prefix / dandiset_metadata_file),
                         **resp,
                     }
-                self.dandiset_yaml_requested = True
-                if self.bids is DownloadBIDS.AUTO:
-                    try:
-                        dandiset.get_asset_by_path(BIDS_DATASET_DESCRIPTION)
-                    except NotFoundError:
-                        pass
-                    else:
-                        self.remote_is_bids = True
                 if self.is_dandiset_yaml():
                     return
 
@@ -729,26 +655,6 @@ def _populate_dandiset_yaml(
         "status": "done",
         "message": "updated" if metadata != old_metadata else "same",
     }
-
-
-def _ensure_bidsignore_entry(
-    dataset_path: Path, entry: str = dandiset_metadata_file
-) -> bool:
-    """
-    Ensure that the :file:`.bidsignore` file in `dataset_path` lists `entry`,
-    creating the file if needed.  Returns whether the file was changed.
-    """
-    bidsignore = dataset_path / BIDS_IGNORE_FILE
-    try:
-        content = bidsignore.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        content = ""
-    if any(line.strip() in (entry, f"/{entry}") for line in content.splitlines()):
-        return False
-    if content and not content.endswith("\n"):
-        content += "\n"
-    bidsignore.write_text(f"{content}{entry}\n", encoding="utf-8")
-    return True
 
 
 def _download_file(

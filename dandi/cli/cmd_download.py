@@ -15,7 +15,7 @@ from .base import (
 from ..consts import SyncMode
 from ..dandiarchive import _dandi_url_parser, parse_dandi_url
 from ..dandiset import Dandiset
-from ..download import DownloadBIDS, DownloadExisting, DownloadFormat, PathType
+from ..download import DownloadExisting, DownloadFormat, PathType
 from ..utils import get_instance, joinurl
 
 _examples = """
@@ -123,19 +123,6 @@ Download files or entire folders from DANDI.
     ),
 )
 @click.option(
-    "--bids",
-    type=EnumChoice(DownloadBIDS),
-    default="auto",
-    show_default=True,
-    help=(
-        "Whether to treat the Dandiset as a BIDS dataset, i.e., to list the"
-        " downloaded `dandiset.yaml` in the `.bidsignore` file next to it, so that"
-        " BIDS validation does not flag it.  With 'auto', this is done if the"
-        " Dandiset has a `dataset_description.json` at its root, in the archive"
-        " or locally."
-    ),
-)
-@click.option(
     "--sync",
     is_flag=False,
     flag_value="ask",
@@ -193,7 +180,6 @@ def download(
     dandi_instance: str,
     path_type: PathType,
     preserve_tree: bool,
-    bids: DownloadBIDS,
 ) -> None:
     # We need to import the download module rather than the download function
     # so that the tests can properly patch the function with a mock.
@@ -233,6 +219,5 @@ def download(
         sync=SyncMode(sync) if sync is not None else None,
         zarr_filters=zarr_filters,
         path_type=path_type,
-        bids=bids,
         # develop_debug=develop_debug
     )
