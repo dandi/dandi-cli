@@ -50,7 +50,7 @@ from .consts import (
     metadata_nwb_file_fields,
     metadata_nwb_subject_fields,
 )
-from .misctypes import LocalReadableFile, Readable
+from .misctypes import Readable, RemoteReadableAsset
 from .utils import get_module_version, is_url
 from .validate._types import (
     Origin,
@@ -343,14 +343,18 @@ def _scan_neurodata_types(grp: h5py.File) -> list[tuple[Any, Any]]:
 def _get_pynwb_metadata(path: str | Path | Readable) -> dict[str, Any]:
     out = {}
     fp = None
-    if isinstance(path, (str, Path, LocalReadableFile)):
-        # pynwb picks the IO class for the format, HDF5 or Zarr, itself
-        nwb = pynwb.read_nwb(path=os.fspath(path))
-    else:
-        # pynwb.read_nwb() takes no file object, and a remote asset has to be
-        # read from the one that it opens (see `RemoteReadableAsset.open()`)
+    if isinstance(path, RemoteReadableAsset):
+        # A blob asset in the archive, which is in HDF5.  pynwb.read_nwb()
+        # takes no file object, so it is read from the one that the asset
+        # opens (see `RemoteReadableAsset.open()`).
+        # TODO: Read a remote NWB file stored as Zarr, which pynwb.read_nwb()
+        # can stream from its URL
         fp = path.open()
         nwb = NWBHDF5IO(file=h5py.File(fp, "r"), load_namespaces=True).read()
+    else:
+        # A local file: pynwb picks the IO class for the format, HDF5 or
+        # Zarr, itself
+        nwb = pynwb.read_nwb(path=str(path))
     try:
         for key in metadata_nwb_file_fields:
             value = getattr(nwb, key)

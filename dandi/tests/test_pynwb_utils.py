@@ -17,7 +17,7 @@ import pytest
 from pytest_mock import MockerFixture
 
 from .._zarr_utils import is_nwb_zarr
-from ..misctypes import Readable
+from ..misctypes import RemoteReadableAsset
 from ..pynwb_utils import (
     _get_image_series,
     _get_pynwb_metadata,
@@ -384,10 +384,10 @@ def test_get_nwb_hed_versions_none(tmp_path: Path) -> None:
 
 
 @pytest.mark.ai_generated
-def test_get_pynwb_metadata_file_object(simple2_nwb: Path) -> None:
-    """What is not a local path is read from the file object that it opens"""
+def test_get_pynwb_metadata_remote_asset(simple2_nwb: Path) -> None:
+    """A remote asset is read from the file object that it opens"""
     fp = simple2_nwb.open("rb")
-    readable = Mock(spec=Readable)
+    readable = Mock(spec=RemoteReadableAsset)
     readable.open.return_value = fp
     assert _get_pynwb_metadata(readable) == _get_pynwb_metadata(simple2_nwb)
     assert fp.closed
