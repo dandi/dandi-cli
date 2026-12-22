@@ -47,7 +47,7 @@ from ..files import LocalFileAsset
 from ..files import zarr as zarr_files
 from ..files.zarr import ZarrAsset, _is_published_zarr
 from ..pynwb_utils import make_nwb_file
-from ..upload import UploadExisting, UploadValidation
+from ..upload import UploadExisting, UploadValidation, _ensure_bidsignore_entry
 from ..utils import list_paths, yaml_dump
 
 
@@ -338,7 +338,11 @@ def test_upload_bids_invalid(
             existing=UploadExisting.FORCE,
             validation_log_path=validation_log,
         )
-    iter_upload_spy.assert_not_called()
+    # Only the .bidsignore that upload itself creates, and which is valid on its
+    # own, may get uploaded (if it comes before the first invalid asset)
+    assert {call.args[0].path for call in iter_upload_spy.call_args_list} <= {
+        ".bidsignore"
+    }
     assert (
         f"Use `dandi validate --load {validation_log}` to review the saved results."
         in caplog.text
@@ -1793,3 +1797,64 @@ def test_upload_modified_published_zarr_patch_mode(
             "/zarr/", params={"dandiset": zarr_dandiset.dandiset_id}
         )
     ] == [published.zarr]
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "before,after,message",
+    [
+        (None, "dandiset.yaml\n", "Creating"),
+        ("", "dandiset.yaml\n", "Appending"),
+        ("*.log", "*.log\ndandiset.yaml\n", "Appending"),
+        ("*.log\n", "*.log\ndandiset.yaml\n", "Appending"),
+        ("dandiset.yaml\n", None, None),
+        ("*.log\n /dandiset.yaml \n", None, None),
+    ],
+)
+def test_ensure_bidsignore_entry(
+    before: str | None,
+    after: str | None,
+    message: str | None,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    bidsignore = tmp_path / ".bidsignore"
+    if before is not None:
+        bidsignore.write_text(before)
+    with caplog.at_level(logging.INFO, logger="dandi"):
+        assert _ensure_bidsignore_entry(tmp_path) is (after is not None)
+    assert bidsignore.read_text() == (before if after is None else after)
+    infos = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    if message is None:
+        assert infos == []
+    else:
+        (info,) = infos
+        assert info.startswith(message)
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize(
+    "before,after",
+    [(None, "dandiset.yaml\n"), ("*.log\n", "*.log\ndandiset.yaml\n")],
+)
+def test_upload_bids_adds_dandiset_yaml_to_bidsignore(
+    before: str | None, after: str, bids_dandiset: SampleDandiset
+) -> None:
+    bidsignore = bids_dandiset.dspath / ".bidsignore"
+    if before is None:
+        bidsignore.unlink()
+    else:
+        bidsignore.write_text(before)
+    # .bidsignore is to be uploaded even though it is not among the paths
+    bids_dandiset.upload([bids_dandiset.dspath / "README"])
+    assert bidsignore.read_text() == after
+    assert sorted(asset.path for asset in bids_dandiset.dandiset.get_assets()) == [
+        ".bidsignore",
+        "README",
+    ]
+
+
+@pytest.mark.ai_generated
+def test_upload_non_bids_no_bidsignore(text_dandiset: SampleDandiset) -> None:
+    text_dandiset.upload()
+    assert not (text_dandiset.dspath / ".bidsignore").exists()

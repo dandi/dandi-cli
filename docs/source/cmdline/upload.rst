@@ -21,6 +21,13 @@ Dandiset (ignoring directories starting with a period) will be considered for
 the upload.  You can point to specific files you would like to validate and
 have uploaded.
 
+If the Dandiset is a BIDS dataset, i.e., there is a
+:file:`dataset_description.json` file next to :file:`dandiset.yaml`, the latter
+is added to the :file:`.bidsignore` file there (which is created if needed, and
+appended to otherwise), so that BIDS validators do not flag
+:file:`dandiset.yaml` as an extraneous file.  A :file:`.bidsignore` so changed
+is uploaded even if it is not among the given paths.
+
 Options
 -------
 
