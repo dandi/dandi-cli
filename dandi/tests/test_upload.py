@@ -338,7 +338,11 @@ def test_upload_bids_invalid(
             existing=UploadExisting.FORCE,
             validation_log_path=validation_log,
         )
-    iter_upload_spy.assert_not_called()
+    # Only the .bidsignore that upload itself creates, and which is valid on its
+    # own, may get uploaded (if it comes before the first invalid asset)
+    assert {call.args[0].path for call in iter_upload_spy.call_args_list} <= {
+        ".bidsignore"
+    }
     assert (
         f"Use `dandi validate --load {validation_log}` to review the saved results."
         in caplog.text
