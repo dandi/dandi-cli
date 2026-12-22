@@ -13,7 +13,6 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable
-from contextlib import ExitStack
 from datetime import timedelta
 import inspect
 import json
@@ -51,7 +50,7 @@ from .consts import (
     metadata_nwb_file_fields,
     metadata_nwb_subject_fields,
 )
-from .misctypes import Readable
+from .misctypes import LocalReadableFile, Readable
 from .utils import get_module_version, is_url
 from .validate._types import (
     Origin,
@@ -343,15 +342,16 @@ def _scan_neurodata_types(grp: h5py.File) -> list[tuple[Any, Any]]:
 
 def _get_pynwb_metadata(path: str | Path | Readable) -> dict[str, Any]:
     out = {}
-    with ExitStack() as stack:
-        if is_nwb_zarr(path):
-            # pynwb picks the hdmf-zarr IO class for the Zarr format itself
-            nwb = pynwb.read_nwb(path=str(path))
-            stack.callback(nwb.read_io.close)
-        else:
-            fp = stack.enter_context(open_readable(path))
-            h5 = stack.enter_context(h5py.File(fp, "r"))
-            nwb = stack.enter_context(NWBHDF5IO(file=h5, load_namespaces=True)).read()
+    fp = None
+    if isinstance(path, (str, Path, LocalReadableFile)):
+        # pynwb picks the IO class for the format, HDF5 or Zarr, itself
+        nwb = pynwb.read_nwb(path=os.fspath(path))
+    else:
+        # pynwb.read_nwb() takes no file object, and a remote asset has to be
+        # read from the one that it opens (see `RemoteReadableAsset.open()`)
+        fp = path.open()
+        nwb = NWBHDF5IO(file=h5py.File(fp, "r"), load_namespaces=True).read()
+    try:
         for key in metadata_nwb_file_fields:
             value = getattr(nwb, key)
             if isinstance(value, h5py.Dataset) or (
@@ -410,6 +410,11 @@ def _get_pynwb_metadata(path: str | Path | Readable) -> dict[str, Any]:
 
         # Extract brain locations for anatomy metadata
         out["brain_locations"] = _get_brain_locations(nwb)
+    finally:
+        nwb.read_io.close()
+        if fp is not None:
+            # h5py does not close the file object that it was handed
+            fp.close()
 
     return out
 

@@ -8,6 +8,7 @@ import re
 import sys
 from types import SimpleNamespace
 from typing import Any, NoReturn
+from unittest.mock import Mock
 
 import h5py
 import numpy as np
@@ -16,6 +17,7 @@ import pytest
 from pytest_mock import MockerFixture
 
 from .._zarr_utils import is_nwb_zarr
+from ..misctypes import Readable
 from ..pynwb_utils import (
     _get_image_series,
     _get_pynwb_metadata,
@@ -379,6 +381,16 @@ def test_get_nwb_hed_versions_none(tmp_path: Path) -> None:
     with h5py.File(h5path, "a") as f:
         f.create_group("general/devices")
     assert get_nwb_hed_versions(h5path) == []
+
+
+@pytest.mark.ai_generated
+def test_get_pynwb_metadata_file_object(simple2_nwb: Path) -> None:
+    """What is not a local path is read from the file object that it opens"""
+    fp = simple2_nwb.open("rb")
+    readable = Mock(spec=Readable)
+    readable.open.return_value = fp
+    assert _get_pynwb_metadata(readable) == _get_pynwb_metadata(simple2_nwb)
+    assert fp.closed
 
 
 @pytest.mark.ai_generated
