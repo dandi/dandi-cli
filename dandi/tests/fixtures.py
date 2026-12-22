@@ -3,12 +3,15 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import logging
 import os
 from pathlib import Path
 import re
 import shutil
 from subprocess import DEVNULL, check_output, run
+from threading import Thread
 from time import sleep
 from typing import Any, Literal
 from uuid import uuid4
@@ -172,6 +175,31 @@ def simple2_nwb_zarr(
     with hdmf_zarr.NWBZarrIO(str(path), mode="w") as io:
         io.write(nwbfile)
     return path
+
+
+@pytest.fixture()
+def http_served_dir(tmp_path: Path) -> Iterator[tuple[Path, str]]:
+    """A directory and the URL at which it is served like a bucket, i.e.
+    without listings of its directories"""
+
+    class Handler(SimpleHTTPRequestHandler):
+        def list_directory(self, path: Any) -> None:
+            self.send_error(404)
+
+        def log_message(self, *args: Any) -> None:
+            pass
+
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", 0), partial(Handler, directory=str(tmp_path))
+    )
+    thread = Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        yield tmp_path, f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
 
 
 @pytest.fixture()

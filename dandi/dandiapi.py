@@ -39,7 +39,7 @@ import posixpath
 import re
 from time import sleep, time
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, cast
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, TypeVar, cast
 
 import click
 from dandischema import models
@@ -75,6 +75,7 @@ from .keyring_utils import keyring_lookup, keyring_save
 from .misctypes import (
     Digest,
     RemoteReadableAsset,
+    RemoteReadableZarrAsset,
     _match_parts,
     _path_stem,
     _path_suffix,
@@ -119,6 +120,8 @@ __all__ = [
 ]
 
 lgr = get_logger()
+
+ReadableT = TypeVar("ReadableT", bound=RemoteReadableAsset)
 
 #: Seconds between log messages while waiting for the server to ingest a Zarr
 ZARR_INGESTION_PROGRESS_INTERVAL = 300
@@ -2137,6 +2140,29 @@ class BaseRemoteAsset(ABC, APIBase):
         algorithm = self.digest_type
         return Digest(algorithm=algorithm, value=self.get_raw_digest(algorithm))
 
+    def _as_readable(self, cls: type[ReadableT]) -> ReadableT:
+        """A ``cls`` for reading the asset's data from its URL on S3"""
+        md = self.get_raw_metadata()
+        local_prefix = self.client.api_url.lower()
+        for url in md.get("contentUrl", []):
+            if not url.lower().startswith(local_prefix):
+                # This must be the S3 URL
+                try:
+                    size = int(md["contentSize"])
+                except (KeyError, TypeError, ValueError):
+                    lgr.warning('"contentSize" not set for asset %s', self.identifier)
+                    r = requests.head(url)
+                    r.raise_for_status()
+                    size = int(r.headers["Content-Length"])
+                mtime: datetime | None
+                try:
+                    mtime = ensure_datetime(md["blobDateModified"])
+                except (KeyError, TypeError, ValueError):
+                    mtime = None
+                name = PurePosixPath(md["path"]).name
+                return cls(url=url, size=size, mtime=mtime, name=name)
+        raise NotFoundError("S3 URL not found in asset's contentUrl metadata field")
+
     def get_content_url(
         self,
         regex: str = r".*",
@@ -2291,26 +2317,7 @@ class BaseRemoteBlobAsset(BaseRemoteAsset):
         Returns a `Readable` instance that can be used to obtain a file-like
         object for reading bytes directly from the asset on the server
         """
-        md = self.get_raw_metadata()
-        local_prefix = self.client.api_url.lower()
-        for url in md.get("contentUrl", []):
-            if not url.lower().startswith(local_prefix):
-                # This must be the S3 URL
-                try:
-                    size = int(md["contentSize"])
-                except (KeyError, TypeError, ValueError):
-                    lgr.warning('"contentSize" not set for asset %s', self.identifier)
-                    r = requests.head(url)
-                    r.raise_for_status()
-                    size = int(r.headers["Content-Length"])
-                mtime: datetime | None
-                try:
-                    mtime = ensure_datetime(md["blobDateModified"])
-                except (KeyError, TypeError, ValueError):
-                    mtime = None
-                name = PurePosixPath(md["path"]).name
-                return RemoteReadableAsset(url=url, size=size, mtime=mtime, name=name)
-        raise NotFoundError("S3 URL not found in asset's contentUrl metadata field")
+        return self._as_readable(RemoteReadableAsset)
 
 
 class BaseRemoteZarrAsset(BaseRemoteAsset):
@@ -2331,6 +2338,15 @@ class BaseRemoteZarrAsset(BaseRemoteAsset):
         The type of the asset's underlying data
         """
         return AssetType.ZARR
+
+    def as_readable(self) -> RemoteReadableZarrAsset:
+        """
+        .. versionadded:: 0.87.0
+
+        Returns a `Readable` instance with the URL of the Zarr on the server,
+        from which a Zarr library can read it
+        """
+        return self._as_readable(RemoteReadableZarrAsset)
 
     def iterfiles(self, prefix: str | None = None) -> Iterator[RemoteZarrEntry]:
         """

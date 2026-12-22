@@ -61,7 +61,7 @@ from ..exceptions import (
 )
 from ..files import GenericAsset, dandi_file
 from ..files.bases import _SCHEMA_BAREASSET_HAS_DATASTANDARD
-from ..misctypes import Digest
+from ..misctypes import Digest, RemoteReadableZarrAsset
 from ..utils import list_paths
 
 # These tests exercise the 0.8.0 -> 0.7.0 downgrade wiring, which requires
@@ -1690,6 +1690,28 @@ def _zarr_asset_for_mocked_server() -> BaseRemoteZarrAsset:
             "modified": now,
             "zarr": "zarr-id",
         }
+    )
+
+
+@pytest.mark.ai_generated
+@responses.activate
+def test_zarr_asset_as_readable() -> None:
+    """A Zarr asset is read from the URL of its directory in the bucket"""
+    asset = _zarr_asset_for_mocked_server()
+    asset._metadata = {
+        "path": "sub-1/sub-1.nwb.zarr",
+        "contentSize": 42,
+        "blobDateModified": "2026-01-02T03:04:05+00:00",
+        "contentUrl": [
+            "https://test.nil/api/assets/abc/download/",
+            "https://bucket.test.nil/zarr/zarr-id/",
+        ],
+    }
+    assert asset.as_readable() == RemoteReadableZarrAsset(
+        url="https://bucket.test.nil/zarr/zarr-id/",
+        size=42,
+        mtime=datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc),
+        name="sub-1.nwb.zarr",
     )
 
 

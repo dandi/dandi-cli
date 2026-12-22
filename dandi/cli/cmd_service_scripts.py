@@ -7,6 +7,7 @@ from difflib import unified_diff
 import json
 import os
 import re
+import sys
 from textwrap import indent
 from typing import Any, TypeVar
 import urllib.parse
@@ -19,11 +20,16 @@ from packaging.version import Version
 from requests.auth import HTTPBasicAuth
 from requests.exceptions import HTTPError, RequestException
 
-from dandi.consts import NWB_EXTENSIONS, known_instances
+from dandi.consts import NWB_EXTENSIONS, ZARR_MIME_TYPE, known_instances
 
 from .base import ChoiceList, instance_option, map_to_click_exceptions
 from .. import __version__, lgr
-from ..dandiapi import DandiAPIClient, RemoteBlobAsset, RESTFullAPIClient
+from ..dandiapi import (
+    DandiAPIClient,
+    RemoteBlobAsset,
+    RemoteZarrAsset,
+    RESTFullAPIClient,
+)
 from ..dandiarchive import parse_dandi_url
 from ..exceptions import HTTP404Error, NotFoundError
 from ..utils import yaml_dump
@@ -251,9 +257,13 @@ def reextract_metadata(url: str, diff: bool, when: str) -> None:
     Recompute & update the metadata for NWB assets on a remote server.
 
     Running this command requires the remfile library, installed with the
-    `extras` extra (e.g., `pip install "dandi[extras]"`).
+    `extras` extra (e.g., `pip install "dandi[extras]"`).  NWB files stored as
+    Zarr are read with hdmf-zarr, installed with the `zarr` extra on Python
+    3.12 or newer; on older Python they are skipped.
     """
-    from ..metadata.nwb import nwb2asset  # Avoid heavy import at top level
+    # Avoid heavy imports at top level
+    from ..files.zarr import NWB_ZARR_MIN_PYTHON
+    from ..metadata.nwb import nwb2asset
 
     parsed_url = parse_dandi_url(url)
     if parsed_url.dandiset_id is None:
@@ -269,7 +279,20 @@ def reextract_metadata(url: str, diff: bool, when: str) -> None:
                 lgr.info(
                     "Asset %s (%s) is not NWB; skipping", asset.identifier, asset.path
                 )
-            assert isinstance(asset, RemoteBlobAsset)
+                continue
+            assert isinstance(asset, (RemoteBlobAsset, RemoteZarrAsset))
+            if (
+                isinstance(asset, RemoteZarrAsset)
+                and sys.version_info < NWB_ZARR_MIN_PYTHON
+            ):
+                lgr.warning(
+                    "Asset %s (%s) is an NWB file stored as Zarr, which needs"
+                    " Python %d.%d or newer to be read; skipping",
+                    asset.identifier,
+                    asset.path,
+                    *NWB_ZARR_MIN_PYTHON,
+                )
+                continue
             lgr.info("Processing asset %s (%s)", asset.identifier, asset.path)
             if when == "always":
                 do_reextract = True
@@ -310,6 +333,8 @@ def reextract_metadata(url: str, diff: bool, when: str) -> None:
                 lgr.info("Extracting new metadata for asset")
                 metadata = nwb2asset(asset.as_readable(), digest=digest)
                 metadata.path = asset.path
+                if isinstance(asset, RemoteZarrAsset):
+                    metadata.encodingFormat = ZARR_MIME_TYPE
                 mddict = metadata.model_dump(mode="json", exclude_none=True)
                 if diff:
                     oldmd = asset.get_raw_metadata()
