@@ -27,7 +27,7 @@ import uuid
 import ruamel.yaml
 
 from . import get_logger
-from .consts import NWB_EXTENSIONS, dandi_layout_fields
+from .consts import NWB_EXTENSIONS, ZARR_EXTENSIONS, dandi_layout_fields
 from .dandiset import Dandiset
 from .exceptions import OrganizeImpossibleError
 from .utils import (
@@ -39,6 +39,7 @@ from .utils import (
     find_files,
     flattened,
     is_url,
+    link_file,
     load_jsonl,
     move_file,
     pluralize,
@@ -75,10 +76,12 @@ class CopyMode(StrEnum):
     HARDLINK = "hardlink"
 
     def copy(self, old_path: AnyPath, new_path: AnyPath) -> None:
+        """Copy, move, or link the file or directory (e.g. an NWB file stored
+        as Zarr) ``old_path`` to ``new_path``"""
         if self is CopyMode.SYMLINK:
             os.symlink(old_path, new_path)
         elif self is CopyMode.HARDLINK:
-            os.link(old_path, new_path)
+            link_file(old_path, new_path)
         elif self is CopyMode.COPY:
             copy_file(old_path, new_path)
         elif self is CopyMode.MOVE:
@@ -215,7 +218,7 @@ def create_unique_filenames_from_metadata(
     # And some initial sanitization
     for r in metadata:
         # extract File name extension and place them into the records
-        r["extension"] = op.splitext(r["path"])[1]
+        r["extension"] = _splitext(str(r["path"]))[1]
         # since those might be used in dandi_path
         for field in "subject_id", "session_id":
             value = r.get(field, None)
@@ -309,7 +312,7 @@ def _create_external_file_names(metadata: list[dict]) -> list[dict]:
     for meta in metadata:
         if "dandi_path" not in meta or "external_file_objects" not in meta:
             continue
-        nwb_folder_name = op.splitext(op.basename(meta["dandi_path"]))[0]
+        nwb_folder_name = _splitext(op.basename(meta["dandi_path"]))[0]
         for ext_file_dict in meta["external_file_objects"]:
             renamed_path_list = []
             uuid_str = ext_file_dict.get("id", str(uuid.uuid4()))
@@ -770,16 +773,80 @@ def _get_non_unique_paths(metadata):
     return non_unique
 
 
-def detect_link_type(srcfile: AnyPath, destdir: AnyPath) -> FileOperationMode:
+def _splitext(path: str) -> tuple[str, str]:
+    """Like `os.path.splitext()`, but splitting off the extension of an NWB
+    file whole (:file:`.nwb.zarr`, not :file:`.zarr`)"""
+    for ext in NWB_EXTENSIONS:
+        if path.endswith(ext):
+            return path[: -len(ext)], ext
+    return op.splitext(path)
+
+
+def find_nwb_paths(paths: AnyPath | Sequence[AnyPath]) -> list[str]:
+    """Find NWB files among and under ``paths`` (a path, or paths, as
+    `find_files()` takes): those stored as HDF5 (:file:`*.nwb` files) and
+    those stored as Zarr (:file:`*.nwb.zarr` directories)
+
+    Zarr directories are not looked into.
+    """
+    zarr_extensions = tuple(ZARR_EXTENSIONS)
+
+    def is_nwb(path: str) -> bool:
+        # Stored as Zarr if and only if a directory
+        return path.endswith(NWB_EXTENSIONS) and (
+            op.isdir(path) == path.endswith(zarr_extensions)
+        )
+
+    found: list[str] = []
+    if isinstance(paths, (str, os.PathLike)):
+        paths = [paths]
+    for p in map(str, paths):
+        # Without the trailing separator a directory may be given with
+        p = p.rstrip("/" + os.sep) or p
+        if op.isdir(p) and is_nwb(p):
+            found.append(p)
+        else:
+            found.extend(
+                filter(
+                    is_nwb,
+                    find_files(
+                        None,
+                        paths=[p],
+                        dirs=True,
+                        # The one regular expression `find_files()` needs:
+                        # it prunes directories only by one
+                        dirs_avoid="|".join(
+                            re.escape(ext) + r"\Z" for ext in zarr_extensions
+                        ),
+                        extensions=NWB_EXTENSIONS,
+                    ),
+                )
+            )
+    return found
+
+
+def detect_link_type(
+    srcfile: AnyPath, destdir: AnyPath, symlinks: bool = True
+) -> FileOperationMode:
     """
     Determine what type of links the filesystem will let us make from the file
-    ``srcfile`` to the directory ``destdir``.  If symlinks are allowed, returns
-    ``"symlink"``.  Otherwise, if hard links are allowed, returns
-    ``"hardlink"``.  Otherwise, returns ``"copy"``.
+    ``srcfile`` to the directory ``destdir``.  If symlinks are allowed (and
+    ``symlinks`` is true), returns ``"symlink"``.  Otherwise, if hard links are
+    allowed, returns ``"hardlink"``.  Otherwise, returns ``"copy"``.
+
+    If ``srcfile`` is a directory (an NWB file stored as Zarr), links are
+    tested with a file in it, as only files can be hard-linked.
     """
+    if op.isdir(srcfile):
+        srcfile = next(
+            (op.join(root, f) for root, _, files in os.walk(srcfile) for f in files),
+            srcfile,
+        )
     destfile = Path(destdir, f".dandi.{os.getpid()}.dest")
     try:
         try:
+            if not symlinks:
+                raise OSError("Not testing symlinks")
             os.symlink(srcfile, destfile)
         except OSError:
             try:
