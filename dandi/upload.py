@@ -312,6 +312,7 @@ def upload(
         # one, have BIDS validators (ours, and any the user runs directly)
         # ignore it, and upload .bidsignore even if `paths` do not cover it
         if is_bids_dataset_description(dandiset.path_obj / BIDS_DATASET_DESCRIPTION):
+            bidsignore_changed = False
             try:
                 bidsignore_changed = _ensure_bidsignore_entry(dandiset.path_obj)
             except OSError as e:
@@ -321,9 +322,8 @@ def upload(
                     dandiset.path_obj / BIDS_IGNORE_FILE,
                     e,
                 )
-            else:
-                if bidsignore_changed:
-                    paths = [*paths, dandiset.path_obj / BIDS_IGNORE_FILE]
+            if bidsignore_changed:
+                paths = [*paths, dandiset.path_obj / BIDS_IGNORE_FILE]
 
         # DO NOT FACTOR OUT THIS VARIABLE!  It stores any
         # BIDSDatasetDescriptionAsset instances for the Dandiset, which need to
