@@ -11,6 +11,7 @@ from dandischema import models
 from .core import add_common_metadata, prepare_metadata
 from .util import process_ndtypes
 from .. import get_logger
+from .._zarr_utils import is_nwb_zarr, memoize_path_unless_dir
 from ..consts import NWB_EXTENSIONS, metadata_all_fields
 from ..files import bids, dandi_file, find_bids_dataset_description
 from ..misctypes import DUMMY_DANDI_ETAG, Digest, LocalReadableFile, Readable
@@ -19,8 +20,6 @@ from ..pynwb_utils import (
     get_neurodata_types,
     get_nwb_version,
     ignore_benign_pynwb_warnings,
-    is_nwb_zarr,
-    memoize_path_unless_dir,
     metadata_cache,
     nwb_has_external_links,
 )

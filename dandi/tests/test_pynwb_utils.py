@@ -15,6 +15,7 @@ from pynwb import NWBHDF5IO, NWBFile, TimeSeries, read_nwb
 import pytest
 from pytest_mock import MockerFixture
 
+from .._zarr_utils import is_nwb_zarr
 from ..pynwb_utils import (
     _get_image_series,
     _get_pynwb_metadata,
@@ -25,7 +26,6 @@ from ..pynwb_utils import (
     get_nwb_hed_versions,
     get_nwb_version,
     get_object_id,
-    is_nwb_zarr,
     nwb_has_external_links,
     rename_nwb_external_files,
 )
