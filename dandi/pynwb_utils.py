@@ -105,6 +105,9 @@ def memoize_path_unless_dir(cache: PersistentCache) -> Callable[[F], F]:
     fscacher fingerprints a directory by stat-ing every file below it, i.e.
     every chunk of every array of a Zarr, which takes longer than the calls it
     would spare.
+
+    TODO: replace with fscacher's own handling of directories once a release
+    with https://github.com/con/fscacher/pull/119 can be required.
     """
 
     def decorator(f: F) -> F:
