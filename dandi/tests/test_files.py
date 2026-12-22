@@ -60,6 +60,8 @@ from ..validate._types import (
 
 lgr = get_logger()
 
+ERROR_SEVERITIES = (Severity.ERROR, Severity.CRITICAL)
+
 
 def mkpaths(root: Path, *paths: str) -> None:
     for p in paths:
@@ -1429,9 +1431,6 @@ class TestDataStandard:
         assert isinstance(zf, ZarrAsset)
         standards = _data_standards(zf.get_metadata())
         assert (self.OME_NGFF in standards) is expected
-
-
-ERROR_SEVERITIES = (Severity.ERROR, Severity.CRITICAL)
 
 
 @pytest.mark.ai_generated
