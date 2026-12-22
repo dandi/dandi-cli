@@ -14,7 +14,13 @@ from .. import get_logger
 from .._zarr_utils import is_nwb_zarr, memoize_path_unless_dir
 from ..consts import NWB_EXTENSIONS, metadata_all_fields
 from ..files import bids, dandi_file, find_bids_dataset_description
-from ..misctypes import DUMMY_DANDI_ETAG, Digest, LocalReadableFile, Readable
+from ..misctypes import (
+    DUMMY_DANDI_ETAG,
+    Digest,
+    LocalReadableFile,
+    Readable,
+    RemoteReadableZarrAsset,
+)
 from ..pynwb_utils import (
     _get_pynwb_metadata,
     get_neurodata_types,
@@ -88,6 +94,8 @@ def get_metadata(
     nwb: str | Path | Readable = r
     if isinstance(r, LocalReadableFile) and is_nwb_zarr(r.filepath):
         nwb = r.filepath
+    elif isinstance(r, RemoteReadableZarrAsset):
+        nwb = r.url
     if r.get_filename().lower().endswith(NWB_EXTENSIONS):
         if nwb_has_external_links(nwb):
             raise NotImplementedError(

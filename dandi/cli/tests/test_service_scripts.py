@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
 from types import SimpleNamespace
 
@@ -12,10 +13,12 @@ import anys
 import click
 from click.testing import CliRunner
 from dandischema.models import ID_PATTERN
+import numpy as np
 import pytest
 import responses
 
 from dandi import __version__
+from dandi.consts import ZARR_MIME_TYPE
 from dandi.tests.fixtures import SampleDandiset
 
 from .. import cmd_service_scripts
@@ -53,6 +56,37 @@ def test_reextract_metadata(
         "sub-mouse001/sub-mouse001.nwb"
     ).identifier
     assert asset_id2 != asset_id
+
+
+@pytest.mark.ai_generated
+def test_reextract_metadata_nwb_zarr(
+    monkeypatch: pytest.MonkeyPatch,
+    new_dandiset: SampleDandiset,
+    simple2_nwb_zarr: Path,
+) -> None:
+    """The metadata of an NWB file stored as Zarr is extracted from the Zarr
+    on the server; a Zarr which is no NWB file is skipped"""
+    pytest.importorskip("fsspec")
+    zarr = pytest.importorskip("zarr")
+    nwb_path = "sub-mouse001/sub-mouse001.nwb.zarr"
+    shutil.copytree(simple2_nwb_zarr, new_dandiset.dspath / nwb_path)
+    zarr.save(new_dandiset.dspath / "sample.zarr", np.arange(10))
+    # The validation of the files is not what is tested here
+    new_dandiset.upload(validation="skip")
+    nwb_id = new_dandiset.dandiset.get_asset_by_path(nwb_path).identifier
+    other_id = new_dandiset.dandiset.get_asset_by_path("sample.zarr").identifier
+    new_dandiset.api.monkeypatch_set_api_key_env(monkeypatch)
+    r = CliRunner().invoke(
+        service_scripts,
+        ["reextract-metadata", "--when=always", new_dandiset.dandiset.version_api_url],
+    )
+    assert r.exit_code == 0
+    nwb_asset = new_dandiset.dandiset.get_asset_by_path(nwb_path)
+    assert nwb_asset.identifier != nwb_id
+    metadata = nwb_asset.get_raw_metadata()
+    assert metadata["encodingFormat"] == ZARR_MIME_TYPE
+    assert metadata["wasAttributedTo"][0]["identifier"] == "mouse001"
+    assert new_dandiset.dandiset.get_asset_by_path("sample.zarr").identifier == other_id
 
 
 def record_only_doi_requests(request):

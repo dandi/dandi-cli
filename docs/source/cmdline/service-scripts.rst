@@ -21,9 +21,12 @@ Recompute & update the metadata for NWB assets on a remote server.
 Dandiset.  See :ref:`resource_ids` for allowed URL formats.
 
 Running this command requires the remfile_ library, installed with the
-``extras`` extra (e.g., ``pip install "dandi[extras]"``).
+``extras`` extra (e.g., ``pip install "dandi[extras]"``).  NWB files stored as
+Zarr are read with hdmf-zarr_, installed with the ``zarr`` extra on Python 3.12
+or newer; on older Python they are skipped.
 
 .. _remfile: https://github.com/magland/remfile
+.. _hdmf-zarr: https://github.com/hdmf-dev/hdmf-zarr
 
 Options
 ^^^^^^^

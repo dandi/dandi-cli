@@ -420,5 +420,22 @@ class RemoteReadableAsset(Readable):
     def get_filename(self) -> str:
         return self.name
 
+
+@dataclass
+class RemoteReadableZarrAsset(RemoteReadableAsset):
+    """
+    .. versionadded:: 0.87.0
+
+    A `RemoteReadableAsset` for a Zarr asset, which is a directory of files:
+    `url` is that of the directory, for a Zarr library to read from, and
+    `.open()` cannot open it.
+
+    Instances of this class are obtained by calling
+    `BaseRemoteZarrAsset.as_readable()`.
+    """
+
+    def open(self) -> IO[bytes]:
+        raise IsADirectoryError(f"{self.url} is a Zarr, not a file to open")
+
     def __str__(self) -> str:
         return self.url

@@ -64,7 +64,7 @@ from ..metadata.util import (
     species_map,
     timedelta2duration,
 )
-from ..misctypes import DUMMY_DANDI_ETAG
+from ..misctypes import DUMMY_DANDI_ETAG, RemoteReadableZarrAsset
 from ..utils import ensure_datetime
 
 METADATA_DIR = Path(__file__).with_name("data") / "metadata"
@@ -1832,3 +1832,27 @@ def test_nwb2asset_remote_asset(nwb_dandiset: SampleDandiset) -> None:
         blob_date_modified=mtime,
         strain=StrainType(schemaKey="StrainType", name="C57BL/6J"),
     )
+
+
+@pytest.mark.ai_generated
+def test_nwb2asset_remote_nwb_zarr(
+    simple2_nwb_zarr: Path, http_served_dir: tuple[Path, str]
+) -> None:
+    """The metadata of an NWB file stored as Zarr is extracted from the URL
+    of a Zarr asset"""
+    pytest.importorskip("fsspec")
+    shutil.copytree(simple2_nwb_zarr, http_served_dir[0] / "zarr" / "0000")
+    r = RemoteReadableZarrAsset(
+        url=f"{http_served_dir[1]}/zarr/0000/",
+        size=42,
+        mtime=None,
+        name="sub-mouse001.nwb.zarr",
+    )
+    with pytest.raises(IsADirectoryError):
+        r.open()
+    assert get_metadata(r) == get_metadata(simple2_nwb_zarr)
+    asset = nwb2asset(r)
+    assert asset.path == "sub-mouse001.nwb.zarr"
+    assert asset.contentSize == 42
+    assert asset.wasAttributedTo is not None
+    assert asset.wasAttributedTo[0].identifier == "mouse001"
