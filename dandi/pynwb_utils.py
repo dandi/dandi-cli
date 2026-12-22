@@ -170,15 +170,7 @@ def get_nwb_version(
     str or None
        None if there is no version detected
     """
-    if sanitize:
-
-        def _sanitize(v: Any) -> str:
-            return _sanitize_nwb_version(v)
-
-    else:
-
-        def _sanitize(v: Any) -> str:
-            return str(v)
+    _sanitize: Callable[[Any], str] = _sanitize_nwb_version if sanitize else str
 
     if is_nwb_zarr(filepath):
         attrs = zarr_group_attrs(Path(filepath)) or {}
