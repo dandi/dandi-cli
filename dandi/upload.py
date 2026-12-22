@@ -102,22 +102,10 @@ def _ensure_bidsignore_entry(
     the file was changed.
     """
     bidsignore = dataset_path / BIDS_IGNORE_FILE
-    try:
+    if bidsignore.exists():
         content = bidsignore.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        content = None
-    if content is not None and any(
-        line.strip() in (entry, f"/{entry}") for line in content.splitlines()
-    ):
-        return False
-    if content is None:
-        lgr.info(
-            "Creating %s listing %s, so that BIDS validation ignores the latter",
-            bidsignore,
-            entry,
-        )
-        content = ""
-    else:
+        if any(line.strip() in (entry, f"/{entry}") for line in content.splitlines()):
+            return False
         lgr.info(
             "Appending %s to existing %s, so that BIDS validation ignores it",
             entry,
@@ -125,6 +113,13 @@ def _ensure_bidsignore_entry(
         )
         if content and not content.endswith("\n"):
             content += "\n"
+    else:
+        lgr.info(
+            "Creating %s listing %s, so that BIDS validation ignores the latter",
+            bidsignore,
+            entry,
+        )
+        content = ""
     bidsignore.write_text(f"{content}{entry}\n", encoding="utf-8")
     return True
 
