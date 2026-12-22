@@ -199,11 +199,11 @@ IMAGE_FILE_EXTENSIONS = [".png", ".jpg", ".jpeg", ".gif"]
 
 ZARR_EXTENSIONS = [".ngff", ".zarr"]
 
-#: Extensions of NWB files
-NWB_EXTENSIONS = (".nwb",)
-
 #: Extension of NWB files stored as Zarr, which are directories
 NWB_ZARR_EXTENSION = ".nwb.zarr"
+
+#: Extensions of NWB files, stored as HDF5 or as Zarr
+NWB_EXTENSIONS = (".nwb", NWB_ZARR_EXTENSION)
 
 #: Extensions (compared case-insensitively) of HDF5-based files (such as NWB),
 #: which `RemoteReadableAsset.open()` reads with remfile

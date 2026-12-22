@@ -11,7 +11,7 @@ from dandischema import models
 from .core import add_common_metadata, prepare_metadata
 from .util import process_ndtypes
 from .. import get_logger
-from ..consts import NWB_EXTENSIONS, NWB_ZARR_EXTENSION, metadata_all_fields
+from ..consts import NWB_EXTENSIONS, metadata_all_fields
 from ..files import bids, dandi_file, find_bids_dataset_description
 from ..misctypes import DUMMY_DANDI_ETAG, Digest, LocalReadableFile, Readable
 from ..pynwb_utils import (
@@ -89,7 +89,7 @@ def get_metadata(
     nwb: str | Path | Readable = r
     if isinstance(r, LocalReadableFile) and is_nwb_zarr(r.filepath):
         nwb = r.filepath
-    if r.get_filename().lower().endswith((*NWB_EXTENSIONS, NWB_ZARR_EXTENSION)):
+    if r.get_filename().lower().endswith(NWB_EXTENSIONS):
         if nwb_has_external_links(nwb):
             raise NotImplementedError(
                 f"NWB files with external links are not supported: {r}"
