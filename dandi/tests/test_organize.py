@@ -22,6 +22,7 @@ from ..organize import (
     create_dataset_yml_template,
     create_unique_filenames_from_metadata,
     detect_link_type,
+    find_nwb_paths,
     format_metadata_load_failures,
     get_obj_id,
     populate_dataset_yml,
@@ -324,6 +325,24 @@ def test_detect_link_type(
     assert detect_link_type(p, tmp_path) == result
 
 
+@pytest.mark.ai_generated
+def test_detect_link_type_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """For a directory, links are tested with a file in it, and symlinks only
+    if wanted"""
+    tested: list[tuple[str, str]] = []
+    monkeypatch.setattr(os, "symlink", lambda src, dest: tested.append(("sym", src)))
+    monkeypatch.setattr(os, "link", lambda src, dest: tested.append(("hard", src)))
+    srcdir = tmp_path / "src.nwb.zarr"
+    (srcdir / "sub").mkdir(parents=True)
+    (srcdir / "sub" / "file").touch()
+    file = op.join(srcdir, "sub", "file")
+    assert detect_link_type(srcdir, tmp_path) == "symlink"
+    assert detect_link_type(srcdir, tmp_path, symlinks=False) == "hardlink"
+    assert tested == [("sym", file), ("hard", file)]
+
+
 @mark_xfail_windows_python313_posixsubprocess
 @pytest.mark.parametrize("mode", [FileOperationMode.COPY, FileOperationMode.MOVE])
 @pytest.mark.parametrize("video_mode", list(CopyMode))
@@ -611,3 +630,37 @@ def test_organize_reports_metadata_exception_reason(
     assert matching, f"reason not reported in warnings: {warnings}"
     assert str(simple2_nwb) in matching[0]
     assert "dandi --log-level DEBUG organize" in matching[0]
+
+
+@pytest.mark.ai_generated
+def test_create_unique_filenames_from_metadata_nwb_zarr() -> None:
+    """NWB files stored as Zarr keep their extension, with paths given as
+    `Path`s too"""
+    metadata = [
+        {"path": Path("a", "x.nwb.zarr"), "subject_id": "1", "object_id": "a"},
+        {"path": Path("b", "y.nwb"), "subject_id": "2", "object_id": "b"},
+    ]
+    assert [
+        m["dandi_path"] for m in create_unique_filenames_from_metadata(metadata)
+    ] == [
+        op.join("sub-1", "sub-1.nwb.zarr"),
+        op.join("sub-2", "sub-2.nwb"),
+    ]
+
+
+@pytest.mark.ai_generated
+def test_find_nwb_paths(tmp_path: Path) -> None:
+    """NWB files stored as Zarr are found, but not looked into, and a
+    directory named like an NWB file is not one"""
+    for p in ["a.nwb.zarr/inner.nwb", "sub/b.nwb", "d.txt"]:
+        (tmp_path / p).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / p).touch()
+    expected = [str(tmp_path / "a.nwb.zarr"), str(tmp_path / "sub" / "b.nwb")]
+    assert sorted(find_nwb_paths(str(tmp_path))) == expected
+    assert sorted(find_nwb_paths([tmp_path])) == expected
+    (tmp_path / "sub" / "c.nwb").mkdir()
+    assert sorted(find_nwb_paths(tmp_path)) == expected
+    if os.name != "nt":
+        # A symbolic link to a directory is ignored
+        (tmp_path / "sub" / "e.nwb.zarr").symlink_to(tmp_path / "a.nwb.zarr")
+        assert sorted(find_nwb_paths(tmp_path)) == expected
