@@ -36,7 +36,7 @@ from .utils import (
     copy_file,
     delayed,
     ensure_datetime,
-    find_files_with_extensions,
+    find_files,
     flattened,
     is_url,
     load_jsonl,
@@ -886,7 +886,7 @@ def organize(
         metadata = load_jsonl(paths[0])
         link_test_file = metadata[0]["path"]
     else:
-        paths = list(find_files_with_extensions(NWB_EXTENSIONS, paths=paths))
+        paths = list(find_files(None, paths=paths, extensions=NWB_EXTENSIONS))
         duplicates = [path for path, count in Counter(paths).items() if count > 1]
         if duplicates:
             msg = ", ".join(duplicates[:3])

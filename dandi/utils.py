@@ -361,15 +361,6 @@ def find_files(
                     yield p
 
 
-def find_files_with_extensions(
-    extensions: tuple[str, ...],
-    paths: AnyPath | Iterable[AnyPath] = os.curdir,
-) -> Iterator[str]:
-    """Generator to find the files whose paths end with one of ``extensions``,
-    among and under ``paths`` as `find_files()` does"""
-    return find_files(None, paths, extensions=extensions)
-
-
 def list_paths(
     dirpath: AnyPath, dirs: bool = False, exclude_vcs: bool = True
 ) -> list[Path]:
