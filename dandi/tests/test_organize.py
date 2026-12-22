@@ -4,11 +4,14 @@ import logging
 import os
 import os.path as op
 from pathlib import Path
+import shutil
 from typing import Any, NoReturn
 
 from click.testing import CliRunner
+import pynwb
 from pynwb import NWBHDF5IO
 import pytest
+from pytest_mock import MockerFixture
 import ruamel.yaml
 
 from .xfail import mark_xfail_windows_python313_posixsubprocess
@@ -25,9 +28,9 @@ from ..organize import (
     find_nwb_paths,
     format_metadata_load_failures,
     get_obj_id,
-    populate_dataset_yml,
-    validate_organized_path,
 )
+from ..organize import organize as organize_paths
+from ..organize import populate_dataset_yml, validate_organized_path
 from ..pynwb_utils import _get_image_series, copy_nwb_file, get_object_id
 from ..utils import find_files, list_paths, on_windows, yaml_load
 
@@ -664,3 +667,86 @@ def test_find_nwb_paths(tmp_path: Path) -> None:
         # A symbolic link to a directory is ignored
         (tmp_path / "sub" / "e.nwb.zarr").symlink_to(tmp_path / "a.nwb.zarr")
         assert sorted(find_nwb_paths(tmp_path)) == expected
+
+
+@pytest.mark.ai_generated
+@mark_xfail_windows_python313_posixsubprocess
+@pytest.mark.parametrize("mode", ["copy", "move", "hardlink", "auto", "symlink"])
+def test_organize_nwb_zarr(simple2_nwb_zarr: Path, tmp_path: Path, mode: str) -> None:
+    """NWB files stored as Zarr are organized like those in HDF5, but not as
+    symlinks"""
+    source = tmp_path / "source" / "simple2.nwb.zarr"
+    shutil.copytree(simple2_nwb_zarr, source)
+    dandiset = tmp_path / "dandiset"
+    dandiset.mkdir()
+    (dandiset / dandiset_metadata_file).write_text("{}\n")
+    files_mode = FileOperationMode(mode)
+    if files_mode is FileOperationMode.SYMLINK:
+        with pytest.raises(ValueError, match="cannot be organized as symlinks"):
+            organize_paths([str(source)], str(dandiset), files_mode=files_mode)
+        return
+    organize_paths([str(source)], str(dandiset), files_mode=files_mode)
+    organized = dandiset / "sub-mouse001" / "sub-mouse001.nwb.zarr"
+    assert organized.is_dir() and not organized.is_symlink()
+    assert source.exists() is (files_mode is not FileOperationMode.MOVE)
+    assert get_object_id(organized) == get_object_id(simple2_nwb_zarr)
+
+
+@pytest.mark.ai_generated
+@mark_xfail_windows_python313_posixsubprocess
+def test_organize_nwb_zarr_external_files(
+    nwb_zarr_with_media: Path, tmp_path: Path
+) -> None:
+    """The paths of external media files are updated in an NWB file stored as
+    Zarr, as in one stored as HDF5, and have to be"""
+    dandiset = tmp_path / "dandiset"
+    dandiset.mkdir()
+    (dandiset / dandiset_metadata_file).write_text("{}\n")
+    with pytest.raises(ValueError, match="--update-external-file-paths option not"):
+        organize_paths(
+            [str(nwb_zarr_with_media)],
+            str(dandiset),
+            files_mode=FileOperationMode.COPY,
+        )
+    organize_paths(
+        [str(nwb_zarr_with_media)],
+        str(dandiset),
+        files_mode=FileOperationMode.COPY,
+        update_external_file_paths=True,
+        media_files_mode=CopyMode.COPY,
+    )
+    (organized,) = (dandiset / "sub-mouse001").glob("*.nwb.zarr")
+    media_folder = organized.name.removesuffix(".nwb.zarr")
+    nwbfile = pynwb.read_nwb(path=str(organized))
+    try:
+        objects = _get_image_series(nwbfile)
+    finally:
+        nwbfile.read_io.close()
+    assert sorted(ob["name"] for ob in objects) == ["image", "video"]
+    for ob in objects:
+        (name,) = ob["external_files"]
+        assert name.parent.name == media_folder
+        assert name.stem == f"{ob['id']}_external_file_0"
+        assert (organized.parent / name).is_file()
+
+
+@pytest.mark.ai_generated
+def test_organize_nwb_zarr_v2_external_files(
+    mocker: MockerFixture, nwb_zarr_with_media: Path, tmp_path: Path
+) -> None:
+    """--update-external-file-paths refuses NWB files stored as Zarr v2, which
+    hdmf-zarr only reads, before organizing anything"""
+    # hdmf-zarr >= 0.14 cannot write Zarr v2
+    mocker.patch("dandi.files.zarr.get_zarr_format_version", return_value="2")
+    dandiset = tmp_path / "dandiset"
+    dandiset.mkdir()
+    (dandiset / dandiset_metadata_file).write_text("{}\n")
+    with pytest.raises(NotImplementedError, match="Zarr v2"):
+        organize_paths(
+            [str(nwb_zarr_with_media)],
+            str(dandiset),
+            files_mode=FileOperationMode.COPY,
+            update_external_file_paths=True,
+            media_files_mode=CopyMode.COPY,
+        )
+    assert [p.name for p in dandiset.iterdir()] == [dandiset_metadata_file]

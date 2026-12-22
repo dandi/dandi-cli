@@ -953,7 +953,7 @@ def organize(
         metadata = load_jsonl(paths[0])
         link_test_file = metadata[0]["path"]
     else:
-        paths = list(find_files(None, paths=paths, extensions=NWB_EXTENSIONS))
+        paths = find_nwb_paths(paths)
         duplicates = [path for path, count in Counter(paths).items() if count > 1]
         if duplicates:
             msg = ", ".join(duplicates[:3])
@@ -965,7 +965,10 @@ def organize(
                 msg,
             )
             paths = list(set(paths))
-        link_test_file = paths[0] if paths else None
+        # Directories cannot be hard-linked
+        link_test_file = next(
+            (p for p in paths if not op.isdir(p)), paths[0] if paths else None
+        )
         lgr.info("Loading metadata from %d files", len(paths))
         # Done here so we could still reuse cached 'get_metadata'
         # without having two types of invocation and to guard against
@@ -1040,11 +1043,48 @@ def organize(
         else:
             raise AssertionError(f"Unhandled OrganizeInvalid member: {invalid!r}")
 
+    zarr_paths = {m["path"] for m in metadata if op.isdir(m["path"])}
+    if files_mode is FileOperationMode.SYMLINK and zarr_paths:
+        raise ValueError(
+            "NWB files stored as Zarr cannot be organized as symlinks, which "
+            "`dandi upload` and `dandi validate` do not follow for directories: "
+            f"{', '.join(sorted(zarr_paths))}.  Use another --files-mode"
+        )
+    if update_external_file_paths:
+        # Avoid heavy import by importing within function:
+        from .files.zarr import get_zarr_format_version
+
+        if zarr_v2_with_media := sorted(
+            m["path"]
+            for m in metadata
+            if m["path"] in zarr_paths
+            and m.get("external_file_objects")
+            and get_zarr_format_version(Path(m["path"])) == "2"
+        ):
+            raise NotImplementedError(
+                "--update-external-file-paths cannot update NWB files stored as "
+                "Zarr v2, which hdmf-zarr >= 0.14 only reads.  Convert them to "
+                "Zarr v3 first (hdmf_zarr.NWBZarrV2IO.convert_to_v3()): "
+                f"{', '.join(zarr_v2_with_media)}"
+            )
+
     if not op.lexists(dandiset_path):
         act(os.makedirs, dandiset_path)
 
     if files_mode is FileOperationMode.AUTO:
         files_mode = detect_link_type(link_test_file, dandiset_path)
+        if files_mode is FileOperationMode.SYMLINK and zarr_paths:
+            zarr_files_mode = detect_link_type(
+                min(zarr_paths), dandiset_path, symlinks=False
+            )
+            lgr.info(
+                "Setting files_mode=%r for NWB files stored as Zarr",
+                str(zarr_files_mode),
+            )
+        else:
+            zarr_files_mode = files_mode
+    else:
+        zarr_files_mode = files_mode
 
     metadata = create_unique_filenames_from_metadata(
         metadata, required_fields=required_fields
@@ -1139,13 +1179,14 @@ def organize(
 
         e_path = e["path"]
         e_abs_path = e_path
+        mode = zarr_files_mode if e["path"] in zarr_paths else files_mode
 
         if not op.isabs(e_path):
             e_abs_path = op.abspath(e_path)
             if use_abs_paths:
                 e_path = e_abs_path
             elif (
-                files_mode is FileOperationMode.SYMLINK
+                mode is FileOperationMode.SYMLINK
             ):  # path should be relative to the target
                 e_path = op.relpath(e_abs_path, dandi_dirpath)
 
@@ -1153,7 +1194,7 @@ def organize(
             lgr.debug("Skipping %s since the same in source/destination", e_path)
             skip_same.append(e)
             continue
-        elif files_mode is FileOperationMode.SYMLINK and op.realpath(
+        elif mode is FileOperationMode.SYMLINK and op.realpath(
             dandi_abs_fullpath
         ) == op.realpath(e_abs_path):
             lgr.debug(
@@ -1173,7 +1214,7 @@ def organize(
             if files_mode is FileOperationMode.SIMULATE:
                 os.symlink(e_path, dandi_fullpath)
             else:
-                files_mode.as_copy_mode().copy(e_path, dandi_fullpath)
+                mode.as_copy_mode().copy(e_path, dandi_fullpath)
                 acted_upon.append(e)
 
     if acted_upon and in_place:
