@@ -38,6 +38,7 @@ import semantic_version
 from . import __version__, get_logger
 from ._zarr_utils import (
     is_nwb_zarr,
+    is_remote_zarr,
     iter_zarr_subgroups,
     memoize_path_unless_dir,
     zarr_group_attrs,
@@ -140,7 +141,7 @@ def get_nwb_version(
     _sanitize: Callable[[Any], str] = _sanitize_nwb_version if sanitize else str
 
     if is_nwb_zarr(filepath):
-        attrs = zarr_group_attrs(Path(filepath))
+        attrs = zarr_group_attrs(filepath)
         if "nwb_version" in attrs:
             return _sanitize(attrs["nwb_version"])
         lgr.debug("%s has no nwb_version", filepath)
@@ -187,8 +188,11 @@ def get_nwb_extensions(filepath: str | Path | Readable) -> dict[str, str]:
     """
     namespaces: dict[str, list[str]] = {}
     if is_nwb_zarr(filepath):
-        for ns_path, _ in iter_zarr_subgroups(Path(filepath, "specifications")):
-            namespaces[ns_path.name] = [p.name for p, _ in iter_zarr_subgroups(ns_path)]
+        for ns, _ in iter_zarr_subgroups(filepath, "specifications"):
+            namespaces[ns] = [
+                version
+                for version, _ in iter_zarr_subgroups(filepath, f"specifications/{ns}")
+            ]
     else:
         with open_readable(filepath) as fp, h5py.File(fp, "r") as h5file:
             if (specs := h5file.get("specifications")) is not None:
@@ -230,7 +234,7 @@ def get_nwb_hed_versions(filepath: str | Path | Readable) -> list[str]:
     """
     keys = ("namespace", "neurodata_type", "hed_schema_version")
     if is_nwb_zarr(filepath):
-        groups = [attrs for _, attrs in iter_zarr_subgroups(Path(filepath, "general"))]
+        groups = [attrs for _, attrs in iter_zarr_subgroups(filepath, "general")]
     else:
         with open_readable(filepath) as fp, h5py.File(fp, "r") as h5file:
             h5general = h5file.get("general")
@@ -309,7 +313,7 @@ def get_neurodata_types(filepath: str | Path | Readable) -> list[str]:
         # Without the root group, the NWBFile, which is left out below anyway
         all_pairs = [
             (attrs["neurodata_type"], attrs.get("description", None))
-            for _, attrs in iter_zarr_subgroups(Path(filepath), recursive=True)
+            for _, attrs in iter_zarr_subgroups(filepath, recursive=True)
             if "neurodata_type" in attrs
         ]
     else:
@@ -347,10 +351,17 @@ def _get_pynwb_metadata(path: str | Path | Readable) -> dict[str, Any]:
         # A blob asset in the archive, which is in HDF5.  pynwb.read_nwb()
         # takes no file object, so it is read from the one that the asset
         # opens (see `RemoteReadableAsset.open()`).
-        # TODO: Read a remote NWB file stored as Zarr, which pynwb.read_nwb()
-        # can stream from its URL
         fp = path.open()
         nwb = NWBHDF5IO(file=h5py.File(fp, "r"), load_namespaces=True).read()
+    elif is_remote_zarr(path):
+        # A Zarr asset in the archive.  pynwb.read_nwb() takes a URL for that
+        # of a Zarr only if it ends in ".zarr" or is of DANDI's own bucket,
+        # so the hdmf-zarr class for the Zarr format is picked here.
+        # Avoid heavy import by importing within function:
+        from hdmf_zarr import NWBZarrIO, NWBZarrV2IO, is_zarr_v2_file
+
+        zarr_io = NWBZarrV2IO if is_zarr_v2_file(path) else NWBZarrIO
+        nwb = zarr_io.read_nwb(path=path)
     else:
         # A local file: pynwb picks the IO class for the format, HDF5 or
         # Zarr, itself
@@ -991,7 +1002,7 @@ def get_object_id(path: str | Path | Readable) -> Any:
     if not available -- would simply raise a corresponding exception
     """
     if is_nwb_zarr(path):
-        return zarr_group_attrs(Path(path))["object_id"]
+        return zarr_group_attrs(path)["object_id"]
     with open_readable(path) as fp, h5py.File(fp, "r") as f:
         return f.attrs["object_id"]
 
@@ -1052,9 +1063,8 @@ def copy_nwb_file(src: str | Path, dest: str | Path) -> str:
 @memoize_path_unless_dir(metadata_cache)
 def nwb_has_external_links(filepath: str | Path | Readable) -> bool:
     if is_nwb_zarr(filepath):
-        root = Path(filepath)
-        groups = [zarr_group_attrs(root)]
-        groups.extend(a for _, a in iter_zarr_subgroups(root, recursive=True))
+        groups = [zarr_group_attrs(filepath)]
+        groups.extend(a for _, a in iter_zarr_subgroups(filepath, recursive=True))
         # "zarr_link" before hdmf-zarr 0.14; "." is the same file
         return any(
             op.normpath(str(link.get("source", "."))) != "."

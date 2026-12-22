@@ -19,18 +19,25 @@ from .misctypes import Readable
 F = TypeVar("F", bound=Callable[..., Any])
 
 
-def is_nwb_zarr(path: str | Path | Readable) -> TypeGuard[str | Path]:
-    """Whether ``path`` is an NWB file stored as Zarr, i.e. a local directory
+def is_remote_zarr(path: object) -> TypeGuard[str]:
+    """Whether ``path`` is the URL of a remote Zarr"""
+    return isinstance(path, str) and "://" in path
 
-    NWB files stored in HDF5 are regular files; those stored as Zarr
+
+def is_nwb_zarr(path: str | Path | Readable) -> TypeGuard[str | Path]:
+    """Whether ``path`` is an NWB file stored as Zarr: a local directory, or
+    the URL of a remote Zarr
+
+    NWB files stored in HDF5 are regular files where they are local, and
+    `Readable` objects where they are remote; those stored as Zarr
     (:file:`*.nwb.zarr`) are directories.
     """
-    return not isinstance(path, Readable) and op.isdir(path)
+    return not isinstance(path, Readable) and (is_remote_zarr(path) or op.isdir(path))
 
 
 def memoize_path_unless_dir(cache: PersistentCache) -> Callable[[F], F]:
     """Like ``cache.memoize_path``, but not memoizing calls on a directory (an
-    NWB file stored as Zarr)
+    NWB file stored as Zarr) or on the URL of a remote one
 
     fscacher fingerprints a directory by stat-ing every file below it, i.e.
     every chunk of every array of a Zarr, which takes longer than the calls it
@@ -54,33 +61,43 @@ def memoize_path_unless_dir(cache: PersistentCache) -> Callable[[F], F]:
     return decorator
 
 
-def zarr_group_attrs(dirpath: Path) -> dict[str, Any]:
-    """The attributes of the Zarr group at ``dirpath``"""
-    if (attrs := zarr_v2_group_attrs(dirpath)) is not None:
+def _zarr_root(root: str | Path) -> str | Path:
+    """``root`` as zarr-python and `dandi._zarr_v2_utils` take it: a `Path`
+    if it is a local directory, and a `str` if it is a URL"""
+    return root if is_remote_zarr(root) else Path(root)
+
+
+def zarr_group_attrs(root: str | Path) -> dict[str, Any]:
+    """The attributes of the root group of the Zarr at ``root``, a local
+    directory or a URL"""
+    root = _zarr_root(root)
+    if (attrs := zarr_v2_group_attrs(root)) is not None:
         return attrs
     # Avoid heavy import by importing within function:
     import zarr
 
-    return dict(zarr.open_group(dirpath, mode="r").attrs)
+    return dict(zarr.open_group(root, mode="r").attrs)
 
 
 def iter_zarr_subgroups(
-    dirpath: Path, recursive: bool = False
-) -> Iterator[tuple[Path, dict[str, Any]]]:
-    """Yield the path and attributes of each group in the Zarr group at
-    ``dirpath`` (if there is such a directory), and of all groups below them
-    if ``recursive``"""
-    if not dirpath.is_dir():
+    root: str | Path, path: str = "", recursive: bool = False
+) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Yield the path, from ``path``, and attributes of each group in the
+    group at ``path`` in the Zarr at ``root``, a local directory or a URL (if
+    there is such a group), and of all groups below them if ``recursive``"""
+    root = _zarr_root(root)
+    if isinstance(root, Path) and not (root / path).is_dir():
         return
-    if zarr_v2_group_attrs(dirpath) is not None:
-        yield from iter_zarr_v2_subgroups(dirpath, recursive)
+    if zarr_v2_group_attrs(root) is not None:
+        yield from iter_zarr_v2_subgroups(root, path, recursive)
         return
     # Avoid heavy import by importing within function:
     import zarr
 
-    members = zarr.open_group(dirpath, mode="r").members(
-        max_depth=None if recursive else 0
-    )
-    for name, node in sorted(members, key=lambda member: member[0]):
-        if isinstance(node, zarr.Group):
-            yield dirpath / name, dict(node.attrs)
+    group = zarr.open_group(root, mode="r")
+    node = group.get(path) if path else group
+    if isinstance(node, zarr.Group):
+        members = node.members(max_depth=None if recursive else 0)
+        for name, member in sorted(members, key=lambda member: member[0]):
+            if isinstance(member, zarr.Group):
+                yield name, dict(member.attrs)

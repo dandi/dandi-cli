@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import sys
 from types import SimpleNamespace
 from typing import Any, NoReturn
@@ -407,13 +408,18 @@ def test_nwb_zarr(simple2_nwb_zarr: Path) -> None:
 
 
 @pytest.mark.ai_generated
-def test_nwb_zarr_v2_groups(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize("remote", [False, True])
+def test_nwb_zarr_v2_groups(
+    monkeypatch: pytest.MonkeyPatch, http_served_dir: tuple[Path, str], remote: bool
+) -> None:
     """The groups of an NWB file stored as Zarr v2 are read from their JSON
     metadata, without zarr-python, which rejects the arrays of those written
-    by hdmf-zarr < 0.14"""
+    by hdmf-zarr < 0.14: from each group where the Zarr is local, and from the
+    consolidated metadata where it is remote"""
     monkeypatch.setitem(sys.modules, "zarr", None)
-    path = tmp_path / "test.nwb.zarr"
+    path = http_served_dir[0] / "zarr" / "0000"
     link = {"source": "../other.nwb.zarr", "path": "/acquisition/ts"}
+    consolidated: dict[str, Any] = {"acquisition/ts/data/.zarray": {}}
     for group, attributes in [
         ("", {"nwb_version": "2.7.0", "object_id": "id", "neurodata_type": "NWBFile"}),
         ("acquisition", {}),
@@ -425,14 +431,42 @@ def test_nwb_zarr_v2_groups(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> 
     ]:
         (path / group).mkdir(parents=True, exist_ok=True)
         (path / group / ".zgroup").write_text(json.dumps({"zarr_format": 2}))
+        consolidated[(PurePosixPath(group) / ".zgroup").as_posix()] = {"zarr_format": 2}
         if attributes:
             (path / group / ".zattrs").write_text(json.dumps(attributes))
+            consolidated[(PurePosixPath(group) / ".zattrs").as_posix()] = attributes
     # An array is no group
     (path / "acquisition" / "ts" / "data").mkdir()
     (path / "acquisition" / "ts" / "data" / ".zarray").write_text("{}")
-    assert get_nwb_version(path) == "2.7.0"
-    assert get_object_id(path) == "id"
-    assert get_neurodata_types(path) == ["TimeSeries"]
-    assert get_nwb_extensions(path) == {"ndx-example": "0.2.0"}
-    assert get_nwb_hed_versions(path) == []
-    assert nwb_has_external_links(path)
+    (path / ".zmetadata").write_text(
+        json.dumps({"zarr_consolidated_format": 1, "metadata": consolidated})
+    )
+    nwb: str | Path = f"{http_served_dir[1]}/zarr/0000/" if remote else path
+    assert get_nwb_version(nwb) == "2.7.0"
+    assert get_object_id(nwb) == "id"
+    assert get_neurodata_types(nwb) == ["TimeSeries"]
+    assert get_nwb_extensions(nwb) == {"ndx-example": "0.2.0"}
+    assert get_nwb_hed_versions(nwb) == []
+    assert nwb_has_external_links(nwb)
+
+
+@pytest.mark.ai_generated
+def test_remote_nwb_zarr(
+    simple2_nwb_zarr: Path, http_served_dir: tuple[Path, str]
+) -> None:
+    """An NWB file stored as Zarr is read from its URL as from its directory"""
+    pytest.importorskip("fsspec")
+    # As in the bucket of the archive, where the URL does not end in ".zarr"
+    shutil.copytree(simple2_nwb_zarr, http_served_dir[0] / "zarr" / "0000")
+    url = f"{http_served_dir[1]}/zarr/0000/"
+    assert is_nwb_zarr(url)
+    for reader in (
+        get_nwb_version,
+        get_object_id,
+        get_neurodata_types,
+        get_nwb_extensions,
+        get_nwb_hed_versions,
+        nwb_has_external_links,
+        _get_pynwb_metadata,
+    ):
+        assert reader(url) == reader(simple2_nwb_zarr)
