@@ -32,7 +32,7 @@ from dandi import __version__ as dandi_version
 from dandi import get_logger
 from dandi.consts import (
     MAX_ZARR_DEPTH,
-    NWB_ZARR_EXTENSION,
+    NWB_EXTENSIONS,
     S3_MAX_SINGLE_PART_UPLOAD,
     ZARR_DELETE_BATCH_SIZE,
     ZARR_MIME_TYPE,
@@ -649,7 +649,7 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
 
     @property
     def is_nwb(self) -> bool:
-        return self.filepath.name.endswith(NWB_ZARR_EXTENSION)
+        return self.filepath.name.endswith(NWB_EXTENSIONS)
 
     @property
     def is_ome(self) -> bool:
