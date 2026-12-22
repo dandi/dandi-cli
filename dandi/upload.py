@@ -48,8 +48,8 @@ from .files import (
     LocalAsset,
     LocalDirectoryAsset,
     ZarrAsset,
+    is_bids_dataset_description,
 )
-from .files.bids import is_bids_dataset_description
 from .misctypes import Digest
 from .support import pyout as pyouts
 from .support.pyout import naturalsize

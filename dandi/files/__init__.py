@@ -69,6 +69,7 @@ __all__ = [
     "dandi_file",
     "find_dandi_files",
     "find_bids_dataset_description",
+    "is_bids_dataset_description",
 ]
 
 lgr = get_logger()
