@@ -291,7 +291,7 @@ def find_files(
       If given, only paths ending with one of these are target files
     """
 
-    def matches(path: str) -> bool:
+    def is_target_file(path: str) -> bool:
         if extensions is not None and not path.endswith(extensions):
             return False
         return regex is None or bool(re.search(regex, path))
@@ -308,7 +308,7 @@ def find_files(
         return False
 
     def good_file(path: str) -> bool:
-        return matches(path) and not exclude_path(path)
+        return is_target_file(path) and not exclude_path(path)
 
     if not isinstance(paths, (str, Path)):
         for path in paths:
@@ -351,7 +351,7 @@ def find_files(
                 ):
                     del dirnames[i]
         strpaths = [op.join(dirpath, name) for name in names]
-        for p in filter(matches, strpaths):
+        for p in filter(is_target_file, strpaths):
             if not exclude_path(p):
                 if op.islink(p) and op.isdir(p):
                     lgr.warning(
