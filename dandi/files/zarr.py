@@ -633,15 +633,8 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
         """
         The metadata of the NWB file which the Zarr is, extracted from it as
         for any NWB file, or `None` if it is not one, or is not read as one
-        (when it cannot be, with a warning saying why)
         """
         if not self._read_as_nwb:
-            return None
-        # Avoid heavy import by importing within function:
-        from dandi.pynwb_utils import get_nwb_zarr_reading_problem
-
-        if (problem := get_nwb_zarr_reading_problem(self.filepath)) is not None:
-            lgr.warning("%s: not extracting NWB metadata: %s", self.filepath, problem)
             return None
         metadata = NWBAsset.get_metadata(self, digest, ignore_errors)
         metadata.encodingFormat = ZARR_MIME_TYPE
@@ -825,36 +818,13 @@ class ZarrAsset(LocalDirectoryAsset[LocalZarrEntry]):
         Validate the asset's metadata, or, if the Zarr is an NWB file, the NWB
         file, as `NWBAsset` does
         """
-        kwargs: dict[str, Any] = {
-            "schema_version": schema_version,
-            "devel_debug": devel_debug,
-        }
-        problem: str | None = None
         if self._read_as_nwb:
-            if missing_file_content != MissingFileContent.only_non_data:
-                # Avoid heavy import by importing within function:
-                from dandi.pynwb_utils import get_nwb_zarr_reading_problem
-
-                problem = get_nwb_zarr_reading_problem(self.filepath)
-            if problem is None:
-                return NWBAsset.get_validation_errors(
-                    self, missing_file_content=missing_file_content, **kwargs
-                )
-        errors = super().get_validation_errors(
-            missing_file_content=missing_file_content, **kwargs
-        )
-        if problem is not None:
-            errors.append(
-                ValidationResult(
-                    origin=ORIGIN_VALIDATION_DANDI_ZARR,
-                    severity=Severity.ERROR,
-                    id="dandi_zarr.nwb_unreadable",
-                    scope=Scope.FILE,
-                    path=self.filepath,
-                    message=f"Cannot validate NWB file stored as Zarr: {problem}",
-                )
+            return NWBAsset.get_validation_errors(
+                self, schema_version, devel_debug, missing_file_content
             )
-        return errors
+        return super().get_validation_errors(
+            schema_version, devel_debug, missing_file_content
+        )
 
     def _is_too_deep(self) -> bool:
         """

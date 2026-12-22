@@ -22,7 +22,6 @@ import os
 import os.path as op
 from pathlib import Path, PurePosixPath
 import re
-import sys
 from typing import IO, Any, TypeGuard, TypeVar, cast
 import warnings
 
@@ -46,7 +45,6 @@ from .consts import (
     metadata_nwb_file_fields,
     metadata_nwb_subject_fields,
 )
-from .files.zarr import get_zarr_format_version
 from .misctypes import Readable
 from .utils import get_module_version, is_url
 from .validate._types import (
@@ -76,13 +74,6 @@ validate_cache = PersistentCache(
     name="dandi-validate",
     tokens=dandi_cache_tokens + [get_module_version(dandischema)],
     envvar="DANDI_CACHE",
-)
-
-NWB_ZARR_INSTALL_HINT = (
-    "NWB files stored as Zarr need hdmf-zarr >= 0.14: install it with "
-    "`pip install 'dandi[zarr]'`."
-    if sys.version_info >= (3, 12)
-    else "NWB files stored as Zarr need hdmf-zarr >= 0.14, and thus Python >= 3.12."
 )
 
 F = TypeVar("F", bound=Callable[..., Any])
@@ -121,50 +112,6 @@ def memoize_path_unless_dir(cache: PersistentCache) -> Callable[[F], F]:
         return cast(F, wrapper)
 
     return decorator
-
-
-def _hdmf_zarr_problem() -> str | None:
-    """Why NWB files stored as Zarr cannot be read here, if they cannot:
-    hdmf-zarr >= 0.14, an optional dependency, is not installed"""
-    try:
-        # Avoid heavy import by importing within function:
-        import hdmf_zarr
-    except ImportError as e:
-        return f"hdmf-zarr is not installed ({e}).  {NWB_ZARR_INSTALL_HINT}"
-    if not hasattr(hdmf_zarr, "NWBZarrV2IO"):
-        # Added in hdmf-zarr 0.14
-        return f"hdmf-zarr {hdmf_zarr.__version__} is too old.  {NWB_ZARR_INSTALL_HINT}"
-    return None
-
-
-def get_nwb_zarr_reading_problem(path: str | Path) -> str | None:
-    """Why the NWB file stored as Zarr at ``path`` cannot be read, if it cannot
-
-    It cannot be read if hdmf-zarr >= 0.14 is not installed, or if it is a
-    Zarr v2 file storing data with the pickle codec (as hdmf-zarr < 0.14 did,
-    e.g. for the ``group`` column of the electrodes table), which hdmf-zarr
-    does not decode, as that can execute arbitrary code.
-    """
-    if (problem := _hdmf_zarr_problem()) is not None:
-        return problem
-    if get_zarr_format_version(Path(path)) != "2":
-        return None
-    # Avoid heavy import by importing within function:
-    from hdmf_zarr.backend_zarrv2 import UnsafePickleCodecError
-
-    try:
-        pynwb.read_nwb(path=str(path)).read_io.close()
-    except UnsafePickleCodecError:
-        return (
-            "it stores data with the pickle codec, as hdmf-zarr < 0.14 did, which "
-            "is not decoded as that can execute arbitrary code.  If you trust it, "
-            "convert it to Zarr v3 with hdmf_zarr.NWBZarrV2IO.convert_to_v3("
-            "..., allow_pickle=True)"
-        )
-    except Exception:
-        # Reported by what reads it then
-        return None
-    return None
 
 
 def _zarr_group_attrs(dirpath: Path) -> dict[str, Any] | None:

@@ -1462,8 +1462,8 @@ def test_nwb_zarr_unreadable(
     tmp_path: Path,
     reason: str,
 ) -> None:
-    """An NWB file stored as Zarr which cannot be read is validated as any
-    Zarr, with an error saying why, and has the metadata of any Zarr"""
+    """An NWB file stored as Zarr which cannot be read fails validation with
+    the error of what reads it, and has the metadata of any Zarr"""
     if reason == "no-hdmf-zarr":
         source = request.getfixturevalue("simple2_nwb_zarr")
         monkeypatch.setitem(sys.modules, "hdmf_zarr", None)
@@ -1471,14 +1471,18 @@ def test_nwb_zarr_unreadable(
     else:
         pytest.importorskip("hdmf_zarr", minversion="0.14")
         source = request.getfixturevalue("bids_ieeg_v2") / IEEG_V2_NWB_ZARR_PATH
-        expected = "convert_to_v3"
+        expected = "unsafe pickle codec"
     shutil.copytree(source, tmp_path / "sample.nwb.zarr")
     df = dandi_file(tmp_path / "sample.nwb.zarr", tmp_path)
     assert isinstance(df, ZarrAsset)
-    errors = df.get_validation_errors()
-    assert [e.id for e in errors] == ["dandi_zarr.nwb_unreadable"]
-    assert expected in (errors[0].message or "")
-    assert not df.get_metadata().wasAttributedTo
+    assert any(
+        expected in (e.message or "")
+        for e in df.get_validation_errors()
+        if e.severity in ERROR_SEVERITIES
+    )
+    metadata = df.get_metadata()
+    assert metadata.encodingFormat == ZARR_MIME_TYPE
+    assert not metadata.wasAttributedTo
 
 
 @pytest.mark.ai_generated
