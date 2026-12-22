@@ -11,7 +11,7 @@ metadata from NWB files using PyNWB. Features include:
 
 from __future__ import annotations
 
-from collections import Counter, deque
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from datetime import timedelta
@@ -23,14 +23,13 @@ import os.path as op
 from pathlib import Path, PurePosixPath
 import re
 import sys
-from typing import IO, Any, NamedTuple, TypeGuard, TypeVar, cast
+from typing import IO, Any, TypeGuard, TypeVar, cast
 import warnings
 
 import dandischema
 from fscacher import PersistentCache
 import h5py
 import hdmf
-from hdmf.backends.io import HDMFIO
 import numpy as np
 from packaging.version import InvalidVersion, Version
 import pynwb
@@ -168,103 +167,40 @@ def get_nwb_zarr_reading_problem(path: str | Path) -> str | None:
     return None
 
 
-def _is_zarr_array(value: Any) -> bool:
-    """Whether ``value`` is a (lazily read) Zarr array"""
-    return (zarr := sys.modules.get("zarr")) is not None and isinstance(
-        value, zarr.Array
-    )
+def _zarr_group_attrs(dirpath: Path) -> dict[str, Any] | None:
+    """The attributes of the Zarr (v2 or v3) group at ``dirpath``, or `None` if
+    there is no group there
 
-
-class _ZarrNode(NamedTuple):
-    """The type, attributes and metadata of a Zarr group or array"""
-
-    #: ``"group"`` or ``"array"``
-    node_type: str
-    #: The attributes of the node
-    attributes: dict[str, Any]
-    #: The metadata of the node: the content of :file:`zarr.json` for Zarr v3,
-    #: and of :file:`.zgroup` or :file:`.zarray` for Zarr v2
-    metadata: dict[str, Any]
-
-
-def _read_zarr_node(dirpath: Path) -> _ZarrNode | None:
+    They are read from the JSON metadata of the group, which needs neither a
+    full read with pynwb nor zarr-python, which rejects the arrays of Zarr v2
+    NWB files written by hdmf-zarr < 0.14.
     """
-    Read the type, attributes and metadata of the Zarr (v2 or v3) node at
-    ``dirpath``, or return `None` if it is not one
-
-    The JSON files are read directly, so that neither zarr nor hdmf-zarr is
-    needed for them, and nothing but metadata is read.
-    """
-
-    def load(path: Path) -> dict[str, Any]:
-        with path.open(encoding="utf-8") as fp:
-            data = json.load(fp)
-        if not isinstance(data, dict):
-            raise ValueError(f"{path} does not hold a JSON object")
-        return data
-
     if (zarr_json := dirpath / "zarr.json").is_file():
-        metadata = load(zarr_json)
-        return _ZarrNode(
-            str(metadata.get("node_type")), metadata.get("attributes") or {}, metadata
+        metadata = json.loads(zarr_json.read_text(encoding="utf-8"))
+        if metadata.get("node_type") != "group":
+            return None
+        return metadata.get("attributes") or {}
+    if (dirpath / ".zgroup").is_file():
+        zattrs = dirpath / ".zattrs"
+        return (
+            json.loads(zattrs.read_text(encoding="utf-8")) if zattrs.is_file() else {}
         )
-    for name, node_type in ((".zgroup", "group"), (".zarray", "array")):
-        if (metadata_file := dirpath / name).is_file():
-            zattrs = dirpath / ".zattrs"
-            return _ZarrNode(
-                node_type,
-                load(zattrs) if zattrs.is_file() else {},
-                load(metadata_file),
-            )
     return None
 
 
-def _get_zarr_group_attrs(dirpath: Path) -> dict[str, Any]:
-    """Attributes of the Zarr group at ``dirpath``"""
-    node = _read_zarr_node(dirpath)
-    if node is None or node.node_type != "group":
-        raise ValueError(f"{dirpath} is not a Zarr group")
-    return node.attributes
-
-
-def _iter_zarr_children(dirpath: Path) -> Iterator[tuple[Path, _ZarrNode]]:
-    """Yield the path and node of each Zarr group or array directly within the
-    Zarr group at ``dirpath``"""
+def _iter_zarr_subgroups(
+    dirpath: Path, recursive: bool = False
+) -> Iterator[tuple[Path, dict[str, Any]]]:
+    """Yield the path and attributes of each Zarr group in the directory
+    ``dirpath`` (if there is one), and of all groups below them if
+    ``recursive``"""
+    if not dirpath.is_dir():
+        return
     for p in sorted(dirpath.iterdir()):
-        if p.is_dir() and (node := _read_zarr_node(p)) is not None:
-            yield p, node
-
-
-def _iter_zarr_subgroups(dirpath: Path) -> Iterator[tuple[Path, dict[str, Any]]]:
-    """Yield the path and attributes of each Zarr group directly within the
-    Zarr group at ``dirpath``"""
-    for p, node in _iter_zarr_children(dirpath):
-        if node.node_type == "group":
-            yield p, node.attributes
-
-
-def _walk_zarr_nodes(dirpath: Path) -> Iterator[tuple[Path, _ZarrNode]]:
-    """Yield the path and node of the Zarr group at ``dirpath`` and of all
-    groups and arrays below it, without descending into arrays (and their
-    chunks)"""
-    root = _read_zarr_node(dirpath)
-    if root is None or root.node_type != "group":
-        raise ValueError(f"{dirpath} is not a Zarr group")
-    yield dirpath, root
-    queue = deque([dirpath])
-    while queue:
-        for p, node in _iter_zarr_children(queue.popleft()):
-            yield p, node
-            if node.node_type == "group":
-                queue.append(p)
-
-
-def _walk_zarr_groups(dirpath: Path) -> Iterator[tuple[Path, dict[str, Any]]]:
-    """Yield the path and attributes of the Zarr group at ``dirpath`` and of
-    all groups below it"""
-    for p, node in _walk_zarr_nodes(dirpath):
-        if node.node_type == "group":
-            yield p, node.attributes
+        if p.is_dir() and (attrs := _zarr_group_attrs(p)) is not None:
+            yield p, attrs
+            if recursive:
+                yield from _iter_zarr_subgroups(p, recursive=True)
 
 
 def _sanitize_nwb_version(
@@ -333,7 +269,7 @@ def get_nwb_version(
             return str(v)
 
     if is_nwb_zarr(filepath):
-        attrs = _get_zarr_group_attrs(Path(filepath))
+        attrs = _zarr_group_attrs(Path(filepath)) or {}
         if "nwb_version" in attrs:
             return _sanitize(attrs["nwb_version"])
         lgr.debug("%s has no nwb_version", filepath)
@@ -380,12 +316,10 @@ def get_nwb_extensions(filepath: str | Path | Readable) -> dict[str, str]:
     """
     namespaces: dict[str, list[str]] = {}
     if is_nwb_zarr(filepath):
-        specs_path = Path(filepath, "specifications")
-        if _read_zarr_node(specs_path) is not None:
-            for ns_path, _ in _iter_zarr_subgroups(specs_path):
-                namespaces[ns_path.name] = [
-                    p.name for p, _ in _iter_zarr_subgroups(ns_path)
-                ]
+        for ns_path, _ in _iter_zarr_subgroups(Path(filepath, "specifications")):
+            namespaces[ns_path.name] = [
+                p.name for p, _ in _iter_zarr_subgroups(ns_path)
+            ]
     else:
         with open_readable(filepath) as fp, h5py.File(fp, "r") as h5file:
             if (specs := h5file.get("specifications")) is not None:
@@ -427,10 +361,7 @@ def get_nwb_hed_versions(filepath: str | Path | Readable) -> list[str]:
     """
     keys = ("namespace", "neurodata_type", "hed_schema_version")
     if is_nwb_zarr(filepath):
-        general = Path(filepath, "general")
-        if _read_zarr_node(general) is None:
-            return []
-        groups = [attrs for _, attrs in _iter_zarr_subgroups(general)]
+        groups = [attrs for _, attrs in _iter_zarr_subgroups(Path(filepath, "general"))]
     else:
         with open_readable(filepath) as fp, h5py.File(fp, "r") as h5file:
             h5general = h5file.get("general")
@@ -506,9 +437,10 @@ def get_neurodata_types_to_modalities_map() -> dict[str, str]:
 @memoize_path_unless_dir(metadata_cache)
 def get_neurodata_types(filepath: str | Path | Readable) -> list[str]:
     if is_nwb_zarr(filepath):
+        # Without the root group, the NWBFile, which is left out below anyway
         all_pairs = [
             (attrs["neurodata_type"], attrs.get("description", None))
-            for _, attrs in _walk_zarr_groups(Path(filepath))
+            for _, attrs in _iter_zarr_subgroups(Path(filepath), recursive=True)
             if "neurodata_type" in attrs
         ]
     else:
@@ -552,12 +484,12 @@ def _get_pynwb_metadata(path: str | Path | Readable) -> dict[str, Any]:
             nwb = stack.enter_context(NWBHDF5IO(file=h5, load_namespaces=True)).read()
         for key in metadata_nwb_file_fields:
             value = getattr(nwb, key)
-            if isinstance(value, h5py.Dataset):
+            if isinstance(value, h5py.Dataset) or (
+                is_nwb_zarr(path) and hasattr(value, "shape")
+            ):
                 # serialize into a basic container (list), since otherwise
-                # it would be a closed Dataset upon return
+                # it would be a closed Dataset (or Zarr array) upon return
                 value = list(value)
-            elif _is_zarr_array(value):
-                value = list(value[...])
             if isinstance(value, (list, tuple)) and all(
                 isinstance(v, bytes) for v in value
             ):
@@ -1161,7 +1093,7 @@ def get_object_id(path: str | Path | Readable) -> Any:
     if not available -- would simply raise a corresponding exception
     """
     if is_nwb_zarr(path):
-        return _get_zarr_group_attrs(Path(path))["object_id"]
+        return (_zarr_group_attrs(Path(path)) or {})["object_id"]
     with open_readable(path) as fp, h5py.File(fp, "r") as f:
         return f.attrs["object_id"]
 
@@ -1174,21 +1106,10 @@ def make_nwb_file(
 ) -> StrPath:
     """A little helper to produce an .nwb file in the path using NWBFile
 
-    If ``filename`` ends with ``.zarr``, the file is stored as Zarr (with
-    hdmf-zarr), and otherwise as HDF5.
-
     Note: it doesn't cache_spec by default
     """
     nwbfile = pynwb.NWBFile(*args, **kwargs)
-    io_class: type[HDMFIO]
-    if str(filename).endswith(".zarr"):
-        # Avoid heavy import by importing within function:
-        from hdmf_zarr import NWBZarrIO
-
-        io_class = NWBZarrIO
-    else:
-        io_class = pynwb.NWBHDF5IO
-    with io_class(str(filename), mode="w") as io:
+    with pynwb.NWBHDF5IO(filename, "w") as io:
         io.write(nwbfile, cache_spec=cache_spec)
     return filename
 
@@ -1233,11 +1154,14 @@ def copy_nwb_file(src: str | Path, dest: str | Path) -> str:
 @memoize_path_unless_dir(metadata_cache)
 def nwb_has_external_links(filepath: str | Path | Readable) -> bool:
     if is_nwb_zarr(filepath):
+        root = Path(filepath)
+        groups = [_zarr_group_attrs(root) or {}]
+        groups.extend(a for _, a in _iter_zarr_subgroups(root, recursive=True))
         # "zarr_link" before hdmf-zarr 0.14; "." is the same file
         return any(
             op.normpath(str(link.get("source", "."))) != "."
-            for _, attrs in _walk_zarr_groups(Path(filepath))
-            for link in (attrs.get("_LINKS") or attrs.get("zarr_link") or [])
+            for attrs in groups
+            for link in attrs.get("_LINKS") or attrs.get("zarr_link") or []
         )
     with open_readable(filepath) as f, h5py.File(f, "r") as fp:
         visited = set()

@@ -166,14 +166,12 @@ def simple2_nwb_zarr(
     simple1_nwb_metadata: dict[str, Any], tmp_path_factory: pytest.TempPathFactory
 ) -> Path:
     """Like ``simple2_nwb``, but stored as Zarr; needs hdmf-zarr >= 0.14"""
-    pytest.importorskip("hdmf_zarr", minversion="0.14")
-    return make_nwb_file(
-        tmp_path_factory.mktemp("simple2_zarr") / "simple2.nwb.zarr",
-        # As real files do; also tests reading their specifications
-        cache_spec=True,
-        subject=_simple2_subject(),
-        **simple1_nwb_metadata,
-    )
+    hdmf_zarr = pytest.importorskip("hdmf_zarr", minversion="0.14")
+    path = tmp_path_factory.mktemp("simple2_zarr") / "simple2.nwb.zarr"
+    nwbfile = pynwb.NWBFile(subject=_simple2_subject(), **simple1_nwb_metadata)
+    with hdmf_zarr.NWBZarrIO(str(path), mode="w") as io:
+        io.write(nwbfile)
+    return path
 
 
 @pytest.fixture(scope="session")
