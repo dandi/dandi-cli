@@ -154,6 +154,15 @@ def upload(
 ) -> None:
     if paths:
         paths = [Path(p).absolute() for p in paths]
+        # With --sync, a missing local path may intentionally designate assets
+        # that should be removed from the server.  Broken symlinks may be valid
+        # git-annex assets even without --sync.
+        if not sync:
+            missing = [str(p) for p in paths if not os.path.lexists(p)]
+            if missing:
+                raise FileNotFoundError(
+                    "Upload paths do not exist: " + ", ".join(missing)
+                )
         dandiset = Dandiset.find(os.path.commonpath(paths))
     else:
         dandiset = Dandiset.find(None)

@@ -4,6 +4,7 @@ import pytest
 from pytest_mock import MockerFixture
 
 from .test_files import mkpaths
+from ..consts import SyncMode
 from ..dandiset import Dandiset
 from ..files import find_dandi_files
 from ..upload import _partition_upload_assets, upload
@@ -113,3 +114,68 @@ def test_upload_unknown_only_reports_paths(
     assert isinstance(record.args, tuple)
     assert record.args[-1] == expected
     assert "note-11.txt" in caplog.text if count > 10 else "note-00.txt" in caplog.text
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("sync", [False, None])
+@pytest.mark.parametrize(
+    "names", [["missing.nwb"], ["known.nwb", "missing.nwb", "miss-dir"]]
+)
+def test_upload_rejects_missing_paths_before_api(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mocker: MockerFixture,
+    sync: bool | None,
+    names: list[str],
+) -> None:
+    mkpaths(tmp_path, "dandiset.yaml", "known.nwb")
+    (tmp_path / "dandiset.yaml").write_text("identifier: '000001'\n")
+    monkeypatch.chdir(tmp_path)
+    client_factory = mocker.patch(
+        "dandi.upload.DandiAPIClient.for_dandi_instance",
+        side_effect=AssertionError("Upload reached API with missing paths"),
+    )
+
+    with pytest.raises(FileNotFoundError) as exc:
+        upload(names, sync=sync)
+    assert "missing.nwb" in str(exc.value)
+    if "miss-dir" in names:
+        assert "miss-dir" in str(exc.value)
+    assert "known.nwb" not in str(exc.value)
+    client_factory.assert_not_called()
+
+
+@pytest.mark.ai_generated
+@pytest.mark.parametrize("sync", [True, SyncMode.ASK, SyncMode.DO])
+def test_upload_sync_allows_missing_paths_at_preflight(
+    tmp_path: Path, mocker: MockerFixture, sync: bool | SyncMode
+) -> None:
+    (tmp_path / "dandiset.yaml").write_text("identifier: '000001'\n")
+    client_factory = mocker.patch(
+        "dandi.upload.DandiAPIClient.for_dandi_instance",
+        side_effect=RuntimeError("stopping before API call"),
+    )
+
+    with pytest.raises(RuntimeError, match="stopping before API call"):
+        upload([tmp_path / "removed-subdir"], sync=sync)
+    client_factory.assert_called_once()
+
+
+@pytest.mark.ai_generated
+def test_upload_broken_symlink_allowed_at_preflight(
+    tmp_path: Path, mocker: MockerFixture
+) -> None:
+    (tmp_path / "dandiset.yaml").write_text("identifier: '000001'\n")
+    link = tmp_path / "unfetched.nwb"
+    try:
+        link.symlink_to(tmp_path / "absent.nwb")
+    except OSError as exc:
+        pytest.skip(f"Cannot create symlink: {exc}")
+    client_factory = mocker.patch(
+        "dandi.upload.DandiAPIClient.for_dandi_instance",
+        side_effect=RuntimeError("stopping before API call"),
+    )
+
+    with pytest.raises(RuntimeError, match="stopping before API call"):
+        upload([link])
+    client_factory.assert_called_once()

@@ -68,7 +68,8 @@ from ..upload import UploadExisting, UploadValidation, ZarrMode
     ),
     show_default=True,
 )
-@click.argument("paths", nargs=-1)  # , type=click.Path(exists=True, dir_okay=False))
+# Existence is checked in the upload engine because --sync permits absent paths.
+@click.argument("paths", nargs=-1)
 # &
 # Development options:  Set DANDI_DEVEL for them to become available
 #

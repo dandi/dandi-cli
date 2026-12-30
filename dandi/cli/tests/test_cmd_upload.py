@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from click.testing import CliRunner
 import pytest
 from pytest_mock import MockerFixture
@@ -49,3 +51,19 @@ def test_upload_zarr_mode_option(
 
     assert result.exit_code == 0, result.output
     assert upload_mock.call_args.kwargs["zarr_mode"] == expected
+
+
+@pytest.mark.ai_generated
+def test_upload_missing_path_cli_error(tmp_path: Path, mocker: MockerFixture) -> None:
+    mocker.patch.object(map_to_click_exceptions, "_do_map", True)
+    (tmp_path / "dandiset.yaml").write_text("identifier: '000001'\n")
+    client_factory = mocker.patch(
+        "dandi.upload.DandiAPIClient.for_dandi_instance",
+        side_effect=AssertionError("Upload reached API with missing paths"),
+    )
+    result = CliRunner().invoke(upload, [str(tmp_path / "missing.nwb")])
+
+    assert result.exit_code == 1
+    assert "missing.nwb" in result.output
+    assert "Traceback" not in result.output
+    client_factory.assert_not_called()
